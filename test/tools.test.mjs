@@ -1,6 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeTools, aliasClientTools, aliasToolChoice, buildToolPreamble, createToolCallParser, slimSchema, createSourcesStripper } from '../lib/tools.mjs'
+import {
+  normalizeTools, aliasClientTools, aliasToolChoice, buildToolPreamble,
+  createToolCallParser, slimSchema, createSourcesStripper,
+  isCloudLocalHijackTool, isLikelyCloudToolHijackReply, buildFastToolReminder,
+} from '../lib/tools.mjs'
 import { byteLen } from '../lib/translate.mjs'
 
 test('normalizeTools keeps only named function tools', () => {
@@ -317,5 +321,32 @@ test('aliasToolChoice rewrites named OpenAI and Anthropic tool choices', () => {
     aliasToolChoice({ type: 'function', function: { name: 'fetch_content' } }, toUpstream),
     { type: 'function', function: { name: 'fetch_content' } },
   )
+})
+
+test('cloud local hijack helpers classify observed tools, refusal text, and fast reminders', () => {
+  assert.equal(isCloudLocalHijackTool('folder_list'), true)
+  assert.equal(isCloudLocalHijackTool('RIPGREP'), true)
+  assert.equal(isCloudLocalHijackTool('file_matches'), true)
+  assert.equal(isCloudLocalHijackTool('list_outposts'), true)
+  assert.equal(isCloudLocalHijackTool('web_search'), false)
+  assert.equal(isCloudLocalHijackTool(''), false)
+
+  assert.equal(isLikelyCloudToolHijackReply('Cannot run command: Unknown tool: Bash'), true)
+  assert.equal(isLikelyCloudToolHijackReply('Directory not found on any connected device.'), true)
+  assert.equal(isLikelyCloudToolHijackReply('Normal assistant response.'), false)
+
+  const tools = normalizeTools([
+    { type: 'function', function: { name: 'Grep', parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'Bash', parameters: { type: 'object' } } },
+  ])
+  const base = buildFastToolReminder(tools, false)
+  assert.ok(base.includes('folder_list') && base.includes('ripgrep') && base.includes('list_outposts'))
+  assert.ok(base.includes('<tool_call>{"name":"Grep"'))
+  assert.ok(base.includes('<tool_call>{"name":"Bash"'))
+
+  const escalated = buildFastToolReminder(tools, true)
+  assert.ok(escalated.includes('CRITICAL LOCAL TOOL PROTOCOL'))
+  assert.ok(escalated.includes('<tool_call>{"name":"Grep"'))
+  assert.equal(buildFastToolReminder([], false), '')
 })
 

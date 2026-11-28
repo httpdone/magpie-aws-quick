@@ -1801,3 +1801,159 @@ test('clientWebSearchNote handles WebSearch, non-colliding search tools, unrelat
     await f.close()
   }
 })
+
+// ---------- fast-mode cloud-tool hijack prevention & early-stop retry ----------
+
+test('fast on direct backend early-stops cloud tool hijack, hides [Quick: ...] noise, and retries once on a fresh thread', async () => {
+  let attempt = 0
+  const f = await startFakeQuick({
+    script: () => {
+      attempt++
+      if (attempt === 1) {
+        return [
+          { type: 'text_delta', payload: { delta: 'Let me check that folder.' } },
+          { type: 'tool_start', payload: { tool_id: 'tu1', tool_name: 'folder_list' } },
+          { type: 'tool_result', payload: { tool_id: 'tu1', tool_name: 'folder_list' } },
+          { type: 'text_delta', payload: { delta: 'Directory not found on any connected device.' } },
+          { type: 'message_complete', payload: { text: '' } },
+        ]
+      }
+      return [
+        { type: 'text_delta', payload: { delta: '<tool_call>{"name":"Bash","arguments":{"command":"ls"}}</tool_call>' } },
+        { type: 'turn_usage', payload: { input_tokens: 20, output_tokens: 8 } },
+        { type: 'message_complete', payload: { text: '' } },
+      ]
+    },
+  })
+  const directMgr = {
+    ensure: async () => ({
+      direct: true,
+      outpostId: async () => '',
+      session: async () => ({ ws_host: f.wsHost, id_token: 't', usable_until: Math.floor(Date.now() / 1000) + 600 }),
+    }),
+  }
+  const sessions = createSessionStore()
+  const tools = [
+    { type: 'function', function: { name: 'Bash', parameters: { type: 'object', properties: { command: { type: 'string' } } } } },
+  ]
+  try {
+    const r1 = await handleChatCompletions({
+      body: { model: 'fast', stream: true, tools, messages: [{ role: 'user', content: 'list files' }] },
+      outpostMgr: directMgr,
+      sessions,
+      options: { identity: 'fast-hijack-direct', log: () => {} },
+    })
+    assert.equal(r1.status, 200)
+    const events = await readSse(r1)
+    const chunks = events.filter((e) => e.choices?.length)
+    const content = chunks.map((c) => c.choices[0].delta.content ?? '').join('')
+    const reasoning = chunks.map((c) => c.choices[0].delta.reasoning_content ?? '').join('')
+    const toolName = chunks.find((c) => c.choices[0].delta.tool_calls)?.choices[0].delta.tool_calls[0].function.name
+    assert.equal(content, '', 'pre-hijack filler text must not leak to client')
+    assert.ok(!reasoning.includes('[Quick: folder_list]'), 'hijacked cloud tool must not leak as reasoning')
+    assert.equal(toolName, 'Bash')
+    assert.equal(chunks.at(-1).choices[0].finish_reason, 'tool_calls')
+
+    assert.equal(f.state.userMessages.length, 2, 'must retry once after cloud tool hijack')
+    assert.notEqual(f.state.userMessages[0].threadId, f.state.userMessages[1].threadId, 'retry uses a fresh thread')
+    assert.ok(f.state.userMessages[0].payload.text.includes('Local client tool protocol'))
+    assert.ok(f.state.userMessages[1].payload.text.includes('CRITICAL LOCAL TOOL PROTOCOL'))
+    assert.ok(f.state.stopGenerations.some((s) => s.thread_id === f.state.userMessages[0].threadId), 'sends stop_generation for hijacked turn')
+
+    // Follow-up turn still reuses the recovered thread (reminder does not affect chainHashes)
+    const callId = chunks.find((c) => c.choices[0].delta.tool_calls).choices[0].delta.tool_calls[0].id
+    const r2 = await handleChatCompletions({
+      body: {
+        model: 'fast',
+        tools,
+        messages: [
+          { role: 'user', content: 'list files' },
+          { role: 'assistant', content: null, tool_calls: [{ id: callId, type: 'function', function: { name: 'Bash', arguments: '{"command":"ls"}' } }] },
+          { role: 'tool', tool_call_id: callId, name: 'Bash', content: 'README.md' },
+        ],
+      },
+      outpostMgr: directMgr,
+      sessions,
+      options: { identity: 'fast-hijack-direct', log: () => {} },
+    })
+    assert.equal(r2.status, 200)
+    await r2.json()
+    assert.equal(f.state.userMessages.at(-1).threadId, f.state.userMessages[1].threadId, 'follow-up reuses recovered thread')
+  } finally {
+    await f.close()
+  }
+})
+
+test('fast on direct backend retries Unknown-tool refusal, preserves native client salvage, and leaves local-outpost untouched', async () => {
+  let step = 0
+  const f = await startFakeQuick({
+    script: () => {
+      step++
+      if (step === 1) {
+        // Silent refusal without tool_start
+        return [
+          { type: 'text_delta', payload: { delta: 'Cannot run shell command: Unknown tool: Bash.' } },
+          { type: 'message_complete', payload: { text: '' } },
+        ]
+      }
+      if (step === 2) {
+        // Retry succeeds with native Bash call -> salvaged via existing canonClientTool path
+        return [
+          { type: 'tool_start', payload: { tool_id: 'n1', tool_name: 'Bash' } },
+          { type: 'tool_arguments', payload: { tool_id: 'n1', tool_name: 'Bash', arguments: { command: 'pwd' } } },
+          { type: 'turn_usage', payload: { input_tokens: 15, output_tokens: 6 } },
+        ]
+      }
+      // Step 3: local-outpost (non-direct) calling folder_list is NOT hijacked/retried
+      return [
+        { type: 'tool_start', payload: { tool_id: 'lo1', tool_name: 'folder_list' } },
+        { type: 'tool_result', payload: { tool_id: 'lo1', tool_name: 'folder_list' } },
+        { type: 'text_delta', payload: { delta: 'Listed from connected desktop.' } },
+        { type: 'message_complete', payload: { text: '' } },
+      ]
+    },
+  })
+  const directMgr = {
+    ensure: async () => ({
+      direct: true,
+      outpostId: async () => '',
+      session: async () => ({ ws_host: f.wsHost, id_token: 't', usable_until: Math.floor(Date.now() / 1000) + 600 }),
+    }),
+  }
+  const localOutpostMgr = {
+    ensure: async () => ({
+      outpostId: async () => 'outpost-local-1',
+      session: async () => ({ ws_host: f.wsHost, id_token: 't', usable_until: Math.floor(Date.now() / 1000) + 600 }),
+    }),
+  }
+  const tools = [
+    { type: 'function', function: { name: 'Bash', parameters: { type: 'object', properties: { command: { type: 'string' } } } } },
+  ]
+  try {
+    const rDirect = await handleChatCompletions({
+      body: { model: 'fast', tools, messages: [{ role: 'user', content: 'check pwd' }] },
+      outpostMgr: directMgr,
+      options: { identity: 'fast-refusal-salvage', log: () => {} },
+    })
+    assert.equal(rDirect.status, 200)
+    const jDirect = await rDirect.json()
+    assert.equal(jDirect.choices[0].finish_reason, 'tool_calls')
+    assert.equal(jDirect.choices[0].message.tool_calls[0].function.name, 'Bash')
+    assert.equal(JSON.parse(jDirect.choices[0].message.tool_calls[0].function.arguments).command, 'pwd')
+    assert.equal(jDirect.choices[0].message.content, '')
+
+    const beforeLocal = f.state.userMessages.length
+    const rLocal = await handleChatCompletions({
+      body: { model: 'fast', tools, messages: [{ role: 'user', content: 'check local folder' }] },
+      outpostMgr: localOutpostMgr,
+      options: { identity: 'fast-local-outpost', log: () => {} },
+    })
+    assert.equal(rLocal.status, 200)
+    const jLocal = await rLocal.json()
+    assert.equal(f.state.userMessages.length - beforeLocal, 1, 'local-outpost must not retry cloud folder_list')
+    assert.ok(!f.state.userMessages.at(-1).payload.text.includes('Local client tool protocol'), 'local-outpost keeps prompt untouched')
+    assert.equal(jLocal.choices[0].message.content, 'Listed from connected desktop.')
+  } finally {
+    await f.close()
+  }
+})
