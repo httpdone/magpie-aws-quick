@@ -251,6 +251,14 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{â
   transcript â€” almost every turn. Tool results are never normalized. Enable
   this if your client rewrites reminders between turns; leave off if a
   reminder change should deliberately start a new thread.
+- `keepParamDescriptions` (default `true`): keep a short description on each
+  top-level tool parameter in the honest-JSON schema, so the model knows what
+  a parameter means, not just its type. `paramDescriptionChars` (default `80`)
+  caps each one; `false`/`0` restores the old stripped schema.
+- `sseKeepaliveMs` (default `15000`): send an SSE `: keepalive` comment at
+  this interval while the upstream turn is silent (Quick running its own
+  tools). Keeps clients and gateways from closing an idle stream; `0`
+  disables it.
 
 ## FAQ
 
@@ -289,7 +297,10 @@ browser or in a private/incognito window, without signing out of the others.
   few turns (`toolSpecReanchorTurns`) so the convention doesn't fade.
   Parsed calls are validated against the declared schema, and violations
   ride the next turn as corrections so the model can fix its arguments
-  instead of repeating them. Reliability still depends on the
+  instead of repeating them. In JSON mode the prompt also honors
+  `tool_choice` (`required` or a named function) and
+  `parallel_tool_calls: false`, and top-level parameter descriptions ride
+  the schema (capped by `paramDescriptionChars`). Reliability still depends on the
   model honoring the convention; occasionally the model answers
   directly with its own tools (e.g. web search) instead, which shows up as a
   plain-text reply. If the model instead invokes a client-declared tool

@@ -2607,6 +2607,98 @@ test('normalizeReuseHash keeps a thread across changed <system-reminder> context
   }
 })
 
+test('json mode honors tool_choice and parallel_tool_calls', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  try {
+    const tools = [fnTool('Read')]
+    const base = [{ role: 'user', content: 'hi' }]
+    const run = async (extra) => {
+      const res = await handleChatCompletions({
+        body: { model: 'fast', stream: false, tools, messages: base, ...extra },
+        outpostMgr: fakeMgr(f),
+        sessions: createSessionStore(),
+        options: { identity: 'tool-choice-acct', log: () => {} },
+      })
+      await res.json()
+      return f.state.userMessages.at(-1).payload.custom_prompt ?? ''
+    }
+    assert.ok((await run({ tool_choice: 'required' })).includes('This request requires at least one helper command'))
+    assert.ok((await run({ tool_choice: { type: 'function', function: { name: 'Read' } } })).includes('requires the helper command "Read"'))
+    assert.ok((await run({ parallel_tool_calls: false })).includes('exactly one call per need_tool block'))
+    assert.ok(!(await run({})).includes('This request requires'), 'default has no forced-call line')
+  } finally {
+    await f.close()
+  }
+})
+
+test('json mode keeps short parameter descriptions by default and can disable them', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  try {
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'Read',
+        description: 'Read a file',
+        parameters: {
+          type: 'object',
+          required: ['file_path'],
+          properties: { file_path: { type: 'string', description: 'Absolute path to the file to read, resolved from the project root when relative. Always verify it first.' } },
+        },
+      },
+    }]
+    const run = async (options) => {
+      const res = await handleChatCompletions({
+        body: { model: 'fast', stream: false, tools, messages: [{ role: 'user', content: 'hi' }] },
+        outpostMgr: fakeMgr(f),
+        sessions: createSessionStore(),
+        options: { identity: 'param-desc-acct', log: () => {}, ...options },
+      })
+      await res.json()
+      return f.state.userMessages.at(-1).payload.custom_prompt ?? ''
+    }
+    const on = await run({})
+    assert.ok(on.includes('"description":"Absolute path to the file'), 'description kept')
+    assert.ok(!on.includes('Always verify it first.'), 'description capped at 80 chars')
+    const off = await run({ keepParamDescriptions: false })
+    assert.ok(!off.includes('Absolute path to the file'), 'description can be disabled')
+    const capped = await run({ paramDescriptionChars: 10 })
+    assert.ok(capped.includes('"description":"Absolute p"'), 'custom cap applied')
+    assert.ok(!capped.includes('Absolute path'), 'truncated at the cap')
+  } finally {
+    await f.close()
+  }
+})
+
+test('SSE emits keepalive comments while the upstream turn is silent', async () => {
+  const f = await startFakeQuick({
+    script: async () => {
+      await new Promise((r) => setTimeout(r, 80))
+      return smallAnswerScript()
+    },
+  })
+  try {
+    const res = await handleChatCompletions({
+      body: { model: 'fast', stream: true, messages: [{ role: 'user', content: 'hi' }] },
+      outpostMgr: fakeMgr(f),
+      options: { identity: 'sse-keepalive-acct', headerWaitMs: 10, sseKeepaliveMs: 20, log: () => {} },
+    })
+    assert.equal(res.status, 200)
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    let raw = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      raw += dec.decode(value, { stream: true })
+    }
+    assert.match(raw, /: keepalive\n\n/, 'keepalive comment seen')
+    assert.match(raw, /answer\./, 'answer delivered')
+    assert.match(raw, /data: \[DONE\]/, 'stream still terminates')
+  } finally {
+    await f.close()
+  }
+})
+
 test('dynamic budget: 25KB preferences with a small system prompt ride the prompt whole, no upload, no note', async () => {
   const f = await startFakeQuick({ script: smallAnswerScript })
   const calls = []
