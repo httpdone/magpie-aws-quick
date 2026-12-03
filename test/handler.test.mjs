@@ -885,6 +885,61 @@ const fnTool = (name) => ({
   function: { name, description: `${name} tool`, parameters: { type: 'object', properties: { file_path: { type: 'string' }, content: { type: 'string' } } } },
 })
 
+test('session-key fallback resumes when gateway rewrites call ids to call_text_N', async () => {
+  let turn = 0
+  const f = await startFakeQuick({
+    script: () => {
+      turn += 1
+      if (turn === 1) {
+        const text = 'Reading. <tool_call>{"name":"Read","arguments":{"file_path":"a.txt"}}</tool_call>'
+        return [
+          { type: 'message_start', payload: { message_id: 'rewrite-tool-1' } },
+          { type: 'text_delta', payload: { delta: text } },
+          { type: 'message_complete', payload: { text } },
+        ]
+      }
+      return [
+        { type: 'text_delta', payload: { delta: 'done' } },
+        { type: 'message_complete', payload: { text: 'done' } },
+      ]
+    },
+  })
+  try {
+    const sessions = createSessionStore()
+    const tools = [fnTool('Read')]
+    const call = (messages) => handleChatCompletions({
+      body: { model: 'fast', messages, tools },
+      outpostMgr: fakeMgr(f),
+      sessions,
+      options: { toolConvention: 'tag', identity: 'rewrite-acct', sessionKey: 'rewrite-session-1', log: () => {} },
+    })
+    const r1 = await call([{ role: 'user', content: 'q1' }])
+    const j1 = await r1.json()
+    assert.ok(j1.choices[0].message.tool_calls?.[0]?.id, 'turn 1 made a tool call')
+
+    // Rewrite both the assistant call id and the tool result id as magpie's
+    // text-call fallback does, and rewrite early history so only the
+    // session-key fallback can find the thread.
+    const r2 = await call([
+      { role: 'user', content: 'q1 REWRITTEN' },
+      {
+        role: 'assistant',
+        content: j1.choices[0].message.content,
+        tool_calls: [{ id: 'call_text_1', type: 'function', function: { name: 'Read', arguments: '{"file_path":"a.txt"}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_text_1', content: 'file body' },
+      { role: 'user', content: 'q2' },
+    ])
+    assert.equal(r2.status, 200)
+    await r2.json()
+    const msgs = f.state.userMessages
+    assert.equal(msgs.at(-1).threadId, msgs.at(-2).threadId, 'rewritten id must not force a new thread')
+    assert.ok(msgs.at(-1).payload.text.endsWith('q2'), msgs.at(-1).payload.text)
+  } finally {
+    await f.close()
+  }
+})
+
 /** Verified live shape: tool_start → tool_progress → tool_arguments → turn_usage → tool_result → rewrite step. */
 const nativeWriteSeq = () => [
   { type: 'tool_start', payload: { tool_name: 'Write', tool_id: 'tw1', arguments: {} } },

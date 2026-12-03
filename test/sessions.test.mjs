@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   createSessionStore, chainHashes, sessionScope, findContinuation,
-  extendHash, replyMessage, canonMessage,
+  extendHash, replyMessage, canonMessage, canonMessages,
+  canonicalCallIds, canonicalToolResultRefs,
 } from '../lib/sessions.mjs'
 
 const scope = sessionScope('acct1', 'smart', 'sys', [])
@@ -35,6 +36,131 @@ test('canonMessage tolerates assistant tool_calls and tool results', () => {
   const b = canonMessage({ role: 'assistant', content: 'x', tool_calls: [{ id: 'c1', function: { name: 'f', arguments: '{"a":2}' } }] })
   assert.equal(a, b) // arguments don't affect identity
   assert.ok(canonMessage({ role: 'tool', tool_call_id: 'c', content: 'r' }).startsWith('tool|c|'))
+})
+
+test('canonMessage ignores gateway-rewritten call ids and quick notes', () => {
+  const original = {
+    role: 'assistant',
+    content: 'answer.',
+    tool_calls: [{ id: 'call_original', type: 'function', function: { name: 'Read', arguments: '{}' } }],
+  }
+  const rewritten = {
+    role: 'assistant',
+    content: 'answer.\n\n> [quick] 超过 Quick 单帧 64KB 上限：较早的对话或工具结果已截断',
+    tool_calls: [{ id: 'call_text_1', type: 'function', function: { name: 'Read', arguments: '{}' } }],
+  }
+  assert.equal(canonMessage(original), canonMessage(rewritten))
+  assert.match(canonMessage(original), /call#0:Read/)
+
+  const parallel = {
+    role: 'assistant',
+    content: 'answer.',
+    tool_calls: [
+      { id: 'call_text_1', type: 'function', function: { name: 'Read', arguments: '{}' } },
+      { id: 'call_text_2', type: 'function', function: { name: 'Write', arguments: '{}' } },
+    ],
+  }
+  assert.notEqual(canonMessage(original), canonMessage(parallel))
+})
+
+test('canonMessages maps rewritten tool results to stable call slots', () => {
+  const assistant = {
+    role: 'assistant',
+    content: '',
+    tool_calls: [
+      { id: 'call_text_1', type: 'function', function: { name: 'Read', arguments: '{}' } },
+      { id: 'call_text_2', type: 'function', function: { name: 'Write', arguments: '{}' } },
+    ],
+  }
+  const tools = [
+    { role: 'tool', tool_call_id: 'call_text_1', content: 'a' },
+    { role: 'tool', tool_call_id: 'call_text_2', content: 'b' },
+  ]
+  assert.deepEqual(canonMessages([assistant, ...tools]), [
+    'assistant||call#0:Read,call#1:Write',
+    'tool|call#0|a',
+    'tool|call#1|b',
+  ])
+  assert.deepEqual(canonicalCallIds([{ id: 'call_x' }, { id: 'call_y' }]), ['call#0', 'call#1'])
+  assert.deepEqual(canonicalToolResultRefs(assistant, tools), [
+    { raw: 'call_text_1', ref: 'call#0' },
+    { raw: 'call_text_2', ref: 'call#1' },
+  ])
+})
+
+test('findContinuation resumes when a gateway rewrites call ids', () => {
+  const store = createSessionStore()
+  const first = [{ role: 'user', content: 'hi' }]
+  const reply = replyMessage('', [{ id: 'call_original', name: 'Read', arguments: '{}' }])
+  const hashes = chainHashes(scope, first)
+  store.set(extendHash(hashes[hashes.length - 1], reply), {
+    threadId: 'thread-1',
+    callIds: canonicalCallIds(reply.tool_calls),
+  })
+
+  const rewritten = [
+    ...first,
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call_text_1', type: 'function', function: { name: 'Read', arguments: '{}' } }],
+    },
+    { role: 'tool', tool_call_id: 'call_text_1', content: 'ok' },
+  ]
+  const cont = findContinuation(store, chainHashes(scope, rewritten), rewritten)
+  assert.ok(cont, 'the rewritten id must still match the cached assistant reply')
+  assert.equal(cont.entry.threadId, 'thread-1')
+  assert.equal(cont.index, 2)
+  assert.deepEqual(cont.delta, rewritten.slice(2))
+})
+
+test('findContinuation keeps parallel calls distinct after id rewrites', () => {
+  const store = createSessionStore()
+  const first = [{ role: 'user', content: 'run both' }]
+  const reply = replyMessage('', [
+    { id: 'call_original_a', name: 'Read', arguments: '{}' },
+    { id: 'call_original_b', name: 'Write', arguments: '{}' },
+  ])
+  const hashes = chainHashes(scope, first)
+  store.set(extendHash(hashes[hashes.length - 1], reply), { threadId: 'thread-2' })
+
+  const rewritten = [
+    ...first,
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        { id: 'call_text_1', type: 'function', function: { name: 'Read', arguments: '{}' } },
+        { id: 'call_text_2', type: 'function', function: { name: 'Write', arguments: '{}' } },
+      ],
+    },
+    { role: 'tool', tool_call_id: 'call_text_1', content: 'a' },
+    { role: 'tool', tool_call_id: 'call_text_2', content: 'b' },
+  ]
+  const cont = findContinuation(store, chainHashes(scope, rewritten), rewritten)
+  assert.ok(cont)
+  assert.equal(cont.entry.threadId, 'thread-2')
+  assert.equal(cont.delta.length, 2)
+})
+
+test('findContinuation ignores adapter notes appended to the assistant reply', () => {
+  const store = createSessionStore()
+  const first = [{ role: 'user', content: 'hi' }]
+  const hashes = chainHashes(scope, first)
+  store.set(extendHash(hashes[hashes.length - 1], replyMessage('answer.')), { threadId: 'thread-3' })
+
+  const next = [
+    ...first,
+    {
+      role: 'assistant',
+      content: 'answer.\n\n> [quick] 超过 Quick 单帧 64KB 上限：系统提示词末尾裁掉约 38.0KB',
+    },
+    { role: 'user', content: 'next' },
+  ]
+  const cont = findContinuation(store, chainHashes(scope, next), next)
+  assert.ok(cont, 'the visible note must not change the reply identity')
+  assert.equal(cont.entry.threadId, 'thread-3')
+  assert.deepEqual(cont.delta, [{ role: 'user', content: 'next' }])
 })
 
 test('findContinuation matches an extended conversation', () => {
