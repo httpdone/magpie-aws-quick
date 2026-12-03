@@ -539,3 +539,21 @@ test('honest prompt carries the client-persona line before the helper commands (
   assert.ok(prompt.indexOf(line) < prompt.indexOf('Helper commands my local CLI supports'), 'appears before the helper commands section')
   assert.ok(prompt.indexOf(line) > prompt.indexOf('My local CLI checks whether'), 'appears after the intro line')
 })
+
+test('honest prompt tells the model to inspect the project instead of asking which codebase', () => {
+  const prompt = buildHonestJsonPrompt(
+    [{ name: 'Read', description: 'read', parameters: { type: 'object' } }],
+    'You are Claude Code.\nPrimary working directory: /work/proj',
+    [],
+  )
+  assert.ok(prompt.includes('use the helper commands to inspect the current contents'), 'proactive inspection line')
+  assert.ok(prompt.includes('Do not ask me which codebase or files I mean'), 'no needless clarification')
+  assert.ok(prompt.includes('instead of pasting the contents into the reply'), 'write with tools, not paste')
+  assert.ok(prompt.includes('Working directory: /work/proj'), 'cwd still present')
+  assert.ok(
+    prompt.indexOf('How to use the helper commands') < prompt.indexOf('Helper commands my local CLI supports'),
+    'guidance precedes the command list',
+  )
+  // No tools → no helper guidance (the prompt is a preferences carrier then).
+  assert.ok(!buildHonestJsonPrompt([], '', []).includes('How to use the helper commands'))
+})

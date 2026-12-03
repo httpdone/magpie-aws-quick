@@ -2429,6 +2429,31 @@ test('toolConvention: json is the default for every mode; tag restores the <tool
   }
 })
 
+test('json mode tells the model to inspect the project instead of asking which codebase', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  try {
+    const res = await handleChatCompletions({
+      body: {
+        model: 'fast', stream: false, tools: [fnTool('Read')],
+        messages: [
+          { role: 'system', content: 'You are Claude Code.\nPrimary working directory: /work/proj' },
+          { role: 'user', content: 'read codebase' },
+        ],
+      },
+      outpostMgr: fakeMgr(f),
+      sessions: createSessionStore(),
+      options: { identity: 'json-proactive-acct', log: () => {} },
+    })
+    await res.json()
+    const cp = f.state.userMessages.at(-1).payload.custom_prompt ?? ''
+    assert.ok(cp.includes('use the helper commands to inspect the current contents'), 'json prompt steers tool use')
+    assert.ok(cp.includes('Do not ask me which codebase or files I mean'), 'json prompt forbids needless clarification')
+    assert.ok(cp.includes('Working directory: /work/proj'), 'cwd reaches the model')
+  } finally {
+    await f.close()
+  }
+})
+
 test('dynamic budget: 25KB preferences with a small system prompt ride the prompt whole, no upload, no note', async () => {
   const f = await startFakeQuick({ script: smallAnswerScript })
   const calls = []
