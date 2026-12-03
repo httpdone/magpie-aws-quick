@@ -557,3 +557,19 @@ test('honest prompt tells the model to inspect the project instead of asking whi
   // No tools → no helper guidance (the prompt is a preferences carrier then).
   assert.ok(!buildHonestJsonPrompt([], '', []).includes('How to use the helper commands'))
 })
+
+test('honest prompt compactTools renders typed signatures without JSON schema boilerplate', () => {
+  const tools = [{
+    name: 'Read',
+    description: 'read a file',
+    parameters: { type: 'object', required: ['file_path'], properties: { file_path: { type: 'string' }, limit: { type: 'integer' } } },
+  }]
+  const full = buildHonestJsonPrompt(tools, '', [])
+  const compact = buildHonestJsonPrompt(tools, '', [], { compactTools: true })
+  assert.ok(full.includes('input_schema'), 'full tier keeps the schema')
+  assert.ok(!compact.includes('input_schema'), 'compact tier drops schema boilerplate')
+  assert.ok(compact.includes('file_path!: string'), compact)
+  assert.ok(compact.includes('limit?: integer'), compact)
+  assert.ok(compact.includes('compact signatures; ! = required'), 'header explains the format')
+  assert.ok(Buffer.byteLength(compact) < Buffer.byteLength(full), 'compact tier is smaller')
+})

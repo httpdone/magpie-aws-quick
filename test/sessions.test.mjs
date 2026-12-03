@@ -37,6 +37,23 @@ test('canonMessage tolerates assistant tool_calls and tool results', () => {
   assert.ok(canonMessage({ role: 'tool', tool_call_id: 'c', content: 'r' }).startsWith('tool|c|'))
 })
 
+test('normalizeReuseHash ignores volatile reminders/dates but never tool results', () => {
+  const a = [{ role: 'user', content: '<system-reminder>Today is 2026-01-01.</system-reminder>\nhi' }]
+  const b = [{ role: 'user', content: '<system-reminder>Today is 2026-01-02.</system-reminder>\nhi' }]
+  assert.notEqual(chainHashes(scope, a)[1], chainHashes(scope, b)[1], 'default hash sees the change')
+  assert.equal(chainHashes(scope, a, { normalize: true })[1], chainHashes(scope, b, { normalize: true })[1], 'normalized hash ignores it')
+  // A changed tool result is real history, not volatile context.
+  const t1 = [{ role: 'tool', tool_call_id: 'c', content: '2026-01-01' }]
+  const t2 = [{ role: 'tool', tool_call_id: 'c', content: '2026-01-02' }]
+  assert.notEqual(chainHashes(scope, t1, { normalize: true })[1], chainHashes(scope, t2, { normalize: true })[1])
+  // The scope hash follows the same option.
+  assert.notEqual(sessionScope('i', 'smart', 'Today is 2026-01-01', []), sessionScope('i', 'smart', 'Today is 2026-01-02', []))
+  assert.equal(
+    sessionScope('i', 'smart', 'Today is 2026-01-01', [], { normalize: true }),
+    sessionScope('i', 'smart', 'Today is 2026-01-02', [], { normalize: true }),
+  )
+})
+
 test('findContinuation matches an extended conversation', () => {
   const store = createSessionStore()
   const convo1 = [{ role: 'user', content: 'hi' }]

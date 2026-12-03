@@ -2454,6 +2454,159 @@ test('json mode tells the model to inspect the project instead of asking which c
   }
 })
 
+test('compactToolSpecsOnReuse: full on the first turn, compact on reuse, full again on re-anchor', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  try {
+    const sessions = createSessionStore()
+    const tools = [{ type: 'function', function: { name: 'Read', description: 'Read a file', parameters: { type: 'object', required: ['file_path'], properties: { file_path: { type: 'string' } } } } }]
+    const opts = { identity: 'compact-reuse-acct', compactToolSpecsOnReuse: true, toolSpecReanchorTurns: 2, log: () => {} }
+    const sys = { role: 'system', content: 'You are Claude Code.\nPrimary working directory: /work/proj' }
+    const u1 = { role: 'user', content: 'hi' }
+    const u2 = { role: 'user', content: 'again' }
+    const u3 = { role: 'user', content: 'third' }
+    const base = [sys, u1]
+
+    const r1 = await handleChatCompletions({ body: { model: 'fast', tools, messages: base }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    const m1 = (await r1.json()).choices[0].message
+    const p1 = f.state.userMessages.at(-1).payload
+    assert.ok(p1.custom_prompt.includes('input_schema'), 'first turn sends full schemas')
+
+    const r2 = await handleChatCompletions({ body: { model: 'fast', tools, messages: [...base, m1, u2] }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    const m2 = (await r2.json()).choices[0].message
+    const p2 = f.state.userMessages.at(-1).payload
+    assert.equal(p2.thread_id, p1.thread_id, 'reused thread')
+    assert.ok(!p2.custom_prompt.includes('input_schema'), 'compact on reuse')
+    assert.ok(p2.custom_prompt.includes('file_path!'), 'required flag survives compaction')
+    assert.ok(p2.custom_prompt.includes('compact signatures'), 'compact header')
+
+    const r3 = await handleChatCompletions({ body: { model: 'fast', tools, messages: [...base, m1, u2, m2, u3] }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    await r3.json()
+    const p3 = f.state.userMessages.at(-1).payload
+    assert.equal(p3.thread_id, p1.thread_id, 'same thread')
+    assert.ok(p3.custom_prompt.includes('input_schema'), 're-anchor restores full schemas')
+  } finally {
+    await f.close()
+  }
+})
+
+test('compactToolSpecsOnReuse is opt-in: the default keeps full schemas on a reused thread', async () => {
+  const f = await startFakeQuick({ script: smallAnswerScript })
+  try {
+    const sessions = createSessionStore()
+    const tools = [{ type: 'function', function: { name: 'Read', description: 'Read a file', parameters: { type: 'object', required: ['file_path'], properties: { file_path: { type: 'string' } } } } }]
+    const opts = { identity: 'compact-default-acct', log: () => {} }
+    const sys = { role: 'system', content: 'You are Claude Code.\nPrimary working directory: /work/proj' }
+    const base = [sys, { role: 'user', content: 'hi' }]
+
+    const r1 = await handleChatCompletions({ body: { model: 'fast', tools, messages: base }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    const m1 = (await r1.json()).choices[0].message
+    const r2 = await handleChatCompletions({ body: { model: 'fast', tools, messages: [...base, m1, { role: 'user', content: 'again' }] }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    await r2.json()
+    const p2 = f.state.userMessages.at(-1).payload
+    assert.ok(p2.custom_prompt.includes('input_schema'), 'default keeps full schemas on reuse')
+  } finally {
+    await f.close()
+  }
+})
+
+test('compactToolSpecsOnReuse still parses need_tool calls on a compact turn', async () => {
+  let turn = 0
+  const f = await startFakeQuick({
+    script: () => {
+      turn++
+      if (turn === 2) {
+        const reply = '```json\n{"status":"need_tool","calls":[{"name":"Read","input":{"file_path":"/tmp/a.txt"}}]}\n```'
+        return [{ type: 'text_delta', payload: { delta: reply } }, { type: 'message_complete', payload: { text: reply } }]
+      }
+      return smallAnswerScript()
+    },
+  })
+  try {
+    const sessions = createSessionStore()
+    const tools = [{ type: 'function', function: { name: 'Read', description: 'Read a file', parameters: { type: 'object', required: ['file_path'], properties: { file_path: { type: 'string' } } } } }]
+    const opts = { identity: 'compact-parse-acct', compactToolSpecsOnReuse: true, log: () => {} }
+    const base = [{ role: 'system', content: 'You are Claude Code.\nPrimary working directory: /work/proj' }, { role: 'user', content: 'hi' }]
+    const r1 = await handleChatCompletions({ body: { model: 'fast', tools, messages: base }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    const m1 = (await r1.json()).choices[0].message
+    const r2 = await handleChatCompletions({ body: { model: 'fast', tools, messages: [...base, m1, { role: 'user', content: 'read it' }] }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    const msg2 = (await r2.json()).choices[0].message
+    assert.equal(msg2.tool_calls?.[0]?.function.name, 'Read', 'tool call parsed on a compact turn')
+    assert.deepEqual(JSON.parse(msg2.tool_calls[0].function.arguments), { file_path: '/tmp/a.txt' })
+  } finally {
+    await f.close()
+  }
+})
+
+test('compactToolSpecsOnReuse: a stale-thread retry sends full schemas on the fresh thread', async () => {
+  let turn = 0
+  const f = await startFakeQuick({
+    script: () => {
+      turn++
+      if (turn === 2) return [{ type: 'error', payload: { message: 'thread gone' } }]
+      return smallAnswerScript()
+    },
+  })
+  try {
+    const sessions = createSessionStore()
+    const tools = [{ type: 'function', function: { name: 'Read', description: 'Read a file', parameters: { type: 'object', required: ['file_path'], properties: { file_path: { type: 'string' } } } } }]
+    const opts = { identity: 'compact-retry-acct', compactToolSpecsOnReuse: true, log: () => {} }
+    const base = [{ role: 'system', content: 'You are Claude Code.\nPrimary working directory: /work/proj' }, { role: 'user', content: 'hi' }]
+    const r1 = await handleChatCompletions({ body: { model: 'fast', tools, messages: base }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    const m1 = (await r1.json()).choices[0].message
+    const p1 = f.state.userMessages.at(-1).payload
+    const r2 = await handleChatCompletions({ body: { model: 'fast', tools, messages: [...base, m1, { role: 'user', content: 'again' }] }, outpostMgr: fakeMgr(f), sessions, options: opts })
+    const j2 = await r2.json()
+    assert.equal(j2.choices[0].message.content, 'answer.', 'retry answered')
+    assert.equal(f.state.userMessages.length, 3, 'reused attempt + fresh retry')
+    const p3 = f.state.userMessages.at(-1).payload
+    assert.notEqual(p3.thread_id, p1.thread_id, 'retry uses a fresh thread')
+    assert.ok(p3.custom_prompt.includes('input_schema'), 'fresh thread gets full schemas, not compact')
+  } finally {
+    await f.close()
+  }
+})
+
+test('normalizeReuseHash keeps a thread across changed <system-reminder> context', async () => {
+  const convo = (day) => [
+    { role: 'system', content: 'You are Claude Code.\nPrimary working directory: /work/proj' },
+    { role: 'user', content: `<system-reminder>Today is ${day}.</system-reminder>\nread the codebase` },
+  ]
+  // opt-in: normalized hashes treat the changed reminder as the same history
+  {
+    const f = await startFakeQuick({ script: smallAnswerScript })
+    try {
+      const sessions = createSessionStore()
+      const opts = { identity: 'normalize-on-acct', normalizeReuseHash: true, log: () => {} }
+      const r1 = await handleChatCompletions({ body: { model: 'fast', messages: convo('2026-01-01') }, outpostMgr: fakeMgr(f), sessions, options: opts })
+      const m1 = (await r1.json()).choices[0].message
+      const p1 = f.state.userMessages.at(-1).payload
+      const r2 = await handleChatCompletions({ body: { model: 'fast', messages: [...convo('2026-01-02'), m1, { role: 'user', content: 'continue' }] }, outpostMgr: fakeMgr(f), sessions, options: opts })
+      await r2.json()
+      const p2 = f.state.userMessages.at(-1).payload
+      assert.equal(p2.thread_id, p1.thread_id, 'normalized hash reuses the thread')
+    } finally {
+      await f.close()
+    }
+  }
+  // default: a changed reminder is a changed prefix → fresh thread
+  {
+    const f = await startFakeQuick({ script: smallAnswerScript })
+    try {
+      const sessions = createSessionStore()
+      const opts = { identity: 'normalize-off-acct', log: () => {} }
+      const r1 = await handleChatCompletions({ body: { model: 'fast', messages: convo('2026-01-01') }, outpostMgr: fakeMgr(f), sessions, options: opts })
+      const m1 = (await r1.json()).choices[0].message
+      const p1 = f.state.userMessages.at(-1).payload
+      const r2 = await handleChatCompletions({ body: { model: 'fast', messages: [...convo('2026-01-02'), m1, { role: 'user', content: 'continue' }] }, outpostMgr: fakeMgr(f), sessions, options: opts })
+      await r2.json()
+      const p2 = f.state.userMessages.at(-1).payload
+      assert.notEqual(p2.thread_id, p1.thread_id, 'default hash starts a fresh thread')
+    } finally {
+      await f.close()
+    }
+  }
+})
+
 test('dynamic budget: 25KB preferences with a small system prompt ride the prompt whole, no upload, no note', async () => {
   const f = await startFakeQuick({ script: smallAnswerScript })
   const calls = []

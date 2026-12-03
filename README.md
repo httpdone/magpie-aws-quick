@@ -238,6 +238,19 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
 - `toolConvention` (default `'json'`): how client tools are presented to the
   model — `'json'` asks for ```json `need_tool` blocks (works on every mode);
   `'tag'` restores the older `<tool_call>` text convention as a fallback.
+- `compactToolSpecsOnReuse` (default `false`, opt-in): on a reused thread
+  send compact typed tool signatures (`name(param!: type)`) instead of full
+  JSON schemas, roughly halving the per-turn tool framing. The first turn and
+  every `toolSpecReanchorTurns` re-anchor still send full schemas, so the
+  model sees complete definitions periodically. Leave off if a model needs
+  full schemas to call tools reliably.
+- `normalizeReuseHash` (default `false`, opt-in): ignore `<system-reminder>`
+  blocks and absolute dates when hashing the conversation for thread reuse.
+  Clients that inject volatile context (today's date, git status, directory
+  listings) would otherwise start a fresh Quick thread — and resend the
+  transcript — almost every turn. Tool results are never normalized. Enable
+  this if your client rewrites reminders between turns; leave off if a
+  reminder change should deliberately start a new thread.
 
 ## FAQ
 

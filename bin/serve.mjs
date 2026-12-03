@@ -11,6 +11,9 @@
 //   QUICK_AGENT_ZIP=…                   # explicit resources/agent.zip to extract
 //   QUICK_SESSION_REUSE=0               # send every request on a fresh Quick thread
 //   QUICK_SESSION_TTL_MS=1800000  QUICK_SESSION_MAX=200
+//   QUICK_WARMUP=0                      # don't pre-spawn the outpost/session at startup
+//   QUICK_COMPACT_TOOL_SPECS_ON_REUSE=1 # compact tool signatures on reused threads
+//   QUICK_NORMALIZE_REUSE_HASH=1        # ignore volatile reminders/dates when matching threads
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
@@ -39,8 +42,12 @@ export function createProxyServer({ options = {}, token = '', outpostMgr, sessio
       let out
       if (req.method === 'GET' && /\/models$/.test(path)) out = handleModels()
       else if (req.method === 'POST' && /\/chat\/completions$/.test(path)) {
-        let raw = ''
-        for await (const c of req) raw += c
+        // Collect Buffers instead of `raw += chunk`: string-concatenating each
+        // Buffer coerces it separately and can split a multibyte UTF-8
+        // character across chunk boundaries.
+        const chunks = []
+        for await (const c of req) chunks.push(c)
+        const raw = Buffer.concat(chunks).toString('utf8')
         let body
         try { body = JSON.parse(raw || '{}') } catch {
           res.writeHead(400, { 'content-type': 'application/json' })
@@ -73,6 +80,9 @@ if (isMain) {
   if (process.env.QUICK_CACHE_DIR) options.cacheDir = process.env.QUICK_CACHE_DIR
   if (process.env.QUICK_OUTPOST_PORT) options.port = Number(process.env.QUICK_OUTPOST_PORT)
   if (process.env.QUICK_BUILD_STAGE) options.buildStage = process.env.QUICK_BUILD_STAGE
+  const flag = (name) => !/^(0|false|off|no)$/i.test(process.env[name] ?? '')
+  if (process.env.QUICK_COMPACT_TOOL_SPECS_ON_REUSE) options.compactToolSpecsOnReuse = flag('QUICK_COMPACT_TOOL_SPECS_ON_REUSE')
+  if (process.env.QUICK_NORMALIZE_REUSE_HASH) options.normalizeReuseHash = flag('QUICK_NORMALIZE_REUSE_HASH')
   const reuse = !/^(0|false|off|no)$/i.test(process.env.QUICK_SESSION_REUSE ?? '')
   const sessions = reuse
     ? createSessionStore({
@@ -81,7 +91,16 @@ if (isMain) {
       })
     : undefined
   const outpostMgr = createOutpostManager({ ...options, log: (l) => console.error('[outpost]', l) })
-  createProxyServer({ options: { ...options, identity: 'aws-quick-proxy' }, token: process.env.PROXY_TOKEN || '', outpostMgr, sessions }).listen(port, host, () => {
-    console.error(`aws-quick proxy listening on http://${host}:${port}/v1 (outpost starts on first request)`)
+  const server = createProxyServer({ options: { ...options, identity: 'aws-quick-proxy' }, token: process.env.PROXY_TOKEN || '', outpostMgr, sessions })
+  server.listen(port, host, () => {
+    console.error(`aws-quick proxy listening on http://${host}:${port}/v1`)
+    // Warm the outpost and mint a session in the background so the first chat
+    // turn doesn't pay spawn + health + token latency. QUICK_WARMUP=0 disables.
+    if (!/^(0|false|off|no)$/i.test(process.env.QUICK_WARMUP ?? '')) {
+      outpostMgr.ensure()
+        .then(() => outpostMgr.get().session())
+        .then(() => console.error('[outpost] warm: session ready'))
+        .catch((e) => console.error('[outpost] warm failed:', String(e?.message ?? e).slice(0, 200)))
+    }
   })
 }
