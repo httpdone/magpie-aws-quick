@@ -37,6 +37,7 @@
  *   oauthTimeoutMs how long to wait for the browser login (default 600000)
  *   headerWaitMs  streaming: send headers after this long even before first output (default 10000; 0 = wait for output)
  *   idleTimeoutMs abort a turn with no Quick progress for this long (default 300000; 0 = off); keepalives don't count
+ *   streamContinuations automatic in-stream continuations on mid-stream server cutoffs before visible output (default 2; 0 = off)
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
  *   log          function(line) for plugin diagnostics
