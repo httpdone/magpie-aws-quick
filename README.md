@@ -297,6 +297,21 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{â
 - `toolConvention` (default `'json'`): how client tools are presented to the
   model â€” `'json'` asks for ```json `need_tool` blocks (works on every mode);
   `'tag'` restores the older `<tool_call>` text convention as a fallback.
+- `clipArchive` (default `false`, opt-in): when a rebuilt thread's transcript
+  does not fit one 60KB frame, the turns that get dropped are written verbatim
+  to `<store>/threads/<thread>-<time>.md` and the frame carries an index plus
+  that path, instead of only the line "N earlier message(s) omitted". Off by
+  default: the dropped blocks are your own content (tool output, possibly
+  secrets and private code), so writing them to disk has to be a choice.
+  The directory is the plugin's store dir (`~/.config/magpie-aws-quick/` on
+  Linux, `~/Library/Application Support/magpie-aws-quick/` on macOS) plus
+  `threads/`; the newest 40 files are kept, older ones are pruned. The note
+  never claims a file exists unless one was actually written.
+- `clipArchiveUpload` (default `false`, opt-in): also upload the clip file
+  through the cloud attachment channel, for clients whose tool list cannot
+  read a local path. Off by default: it costs an extra round-trip per clipped
+  turn, and smart has been observed to read the attachment channel as external
+  data. Only meaningful together with `clipArchive`.
 
 ## FAQ
 
