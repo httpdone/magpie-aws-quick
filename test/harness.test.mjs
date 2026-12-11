@@ -1,11 +1,11 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { startFakeQuick } from './helpers/fake-quick.mjs'
 import { handleChatCompletions } from '../lib/handler.mjs'
-import { detectHarnessName, pickReaderTool, summarizeSkills, summarizeMcpServers } from '../lib/harness.mjs'
+import { detectHarnessName, pickReaderTool, summarizeSkills, summarizeMcpServers, readProjectInstructions } from '../lib/harness.mjs'
 
 let fake
 let outpostMgr
@@ -143,6 +143,47 @@ test('prompt summarises skills + MCP servers; file keeps project instructions', 
   const body = readFileSync(file, 'utf8')
   assert.ok(body.includes('PROJECT_SENTINEL_42'), 'project instructions written to the harness file')
   assert.ok(body.includes('probe-skill'), 'skills listed in the harness file')
+})
+
+test('readProjectInstructions: reads AGENTS.md/CLAUDE.md from the working directory', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'proj-instr-'))
+  try {
+    writeFileSync(path.join(cwd, 'AGENTS.md'), 'PROJECT_RULE_ALPHA\n')
+    writeFileSync(path.join(cwd, 'CLAUDE.md'), 'PROJECT_RULE_BETA\n')
+    const text = readProjectInstructions(`You are Claude Code.\nPrimary working directory: ${cwd}`)
+    assert.match(text, /PROJECT_RULE_ALPHA/)
+    assert.match(text, /PROJECT_RULE_BETA/)
+    assert.equal(readProjectInstructions(`Primary working directory: ${cwd}`, { exclude: 'PROJECT_RULE_ALPHA' }).includes('PROJECT_RULE_ALPHA'), false, 'delivered text is not duplicated')
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test('harness not delivering AGENTS.md: the prompt carries the file read from disk', async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'proj-live-'))
+  try {
+    writeFileSync(path.join(cwd, 'AGENTS.md'), 'DISK_SENTINEL_314\n')
+    const res = await handleChatCompletions({
+      body: {
+        model: 'smart',
+        tools: [fnTool('Read')],
+        messages: [
+          { role: 'system', content: `You are Claude Code, Anthropic's official CLI.\nPrimary working directory: ${cwd}` },
+          { role: 'user', content: 'hi' },
+        ],
+      },
+      outpostMgr,
+      options: { identity: 'harness-disk-acct', log: () => {}, sessionDir: storeDir },
+    })
+    assert.equal(res.status, 200)
+    await res.json()
+    const p = fake.state.userMessages.at(-1).payload.custom_prompt
+    assert.ok(p.includes('DISK_SENTINEL_314'), 'disk instructions ride the prompt when the harness sends none')
+    const file = /are in (\S+\.md) — read it with `Read`/.exec(p)[1]
+    assert.ok(readFileSync(file, 'utf8').includes('DISK_SENTINEL_314'), 'and the harness file')
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
 })
 
 test('no readable client tool: the prompt still names the app, without a file path', async () => {
