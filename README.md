@@ -299,15 +299,16 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
   `'tag'` restores the older `<tool_call>` text convention as a fallback.
 - `harnessFiles` (default `true`): the honest prompt replaces the caller's
   system prompt with a short transport convention, so the model otherwise
-  doesn't know which app it serves. The prompt then names the app and lists
-  the harness's skills and MCP servers inline; when the client exposes a
-  read/shell tool, the full system prompt, the instruction files (AGENTS.md /
-  CLAUDE.md from the working directory and the usual home locations, whatever
-  the harness did not already send), the skills and MCP servers, and the full
-  tool schemas are written to `<store>/harness/harness-<hash>.md` (mode `0600`,
-  newest 40 kept) and the prompt points at that file. Only the pointer rides
-  the 64 KB frame; the model reads what was cut on demand. `false` disables the
-  write and the pointer.
+  doesn't know which app it serves. The prompt then names the app, lists the
+  harness's skills and MCP servers inline, and points at the harness's own
+  instruction files (AGENTS.md / CLAUDE.md — in the working directory tree and
+  the usual home locations) for the model to read first. When the client
+  exposes a read/shell tool, the full system prompt, the skills and MCP
+  servers, and the full tool schemas are written to
+  `<store>/harness/harness-<hash>.md` (mode `0600`, newest 40 kept) and the
+  prompt points at that file. Only these short pointers ride the 64 KB frame —
+  the instruction files are named, never inlined, so their size can never be
+  clipped. `false` disables the write and the pointers.
 
 ## FAQ
 
@@ -399,13 +400,14 @@ browser or in a private/incognito window, without signing out of the others.
   persisted to `thread-sessions.json` (no message content) so thread reuse
   survives plugin reloads.
 - With `harnessFiles` (default on), the caller's own system prompt, the
-  instruction files (AGENTS.md / CLAUDE.md, read from the working directory and
-  the usual home locations when the harness did not deliver them), the
   harness's skills and MCP servers, and the full tool schemas are written to
   `<store>/harness/harness-<hash>.md` (mode `0600`, newest 40 kept) so the
   prompt can point at them instead of clipping them to the 64 KB frame. It is
   the same text the client already sends this plugin; nothing else is written
-  there. Set `harnessFiles: false` to keep it out of the store.
+  there. The instruction files (AGENTS.md / CLAUDE.md) are only named in the
+  prompt — their contents never ride it; the plugin reads them locally just to
+  skip any the harness already delivered. Set `harnessFiles: false` to keep
+  the harness file out of the store.
 - On the OAuth path, `{jwt, refresh_token, client_secret, …}` is persisted in
   `oauth-sessions.json` (mode `0600`) — unavoidable for refresh-token
   rotation, equivalent to the desktop app keeping its sign-in in the OS

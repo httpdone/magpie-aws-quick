@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { startFakeQuick } from './helpers/fake-quick.mjs'
 import { handleChatCompletions } from '../lib/handler.mjs'
-import { detectHarnessName, pickReaderTool, summarizeSkills, summarizeMcpServers, readProjectInstructions } from '../lib/harness.mjs'
+import { detectHarnessName, pickReaderTool, summarizeSkills, summarizeMcpServers, findInstructionFiles } from '../lib/harness.mjs'
 
 let fake
 let outpostMgr
@@ -145,21 +145,20 @@ test('prompt summarises skills + MCP servers; file keeps project instructions', 
   assert.ok(body.includes('probe-skill'), 'skills listed in the harness file')
 })
 
-test('readProjectInstructions: reads AGENTS.md/CLAUDE.md from the working directory', () => {
+test('findInstructionFiles: names AGENTS.md/CLAUDE.md from the working directory', () => {
   const cwd = mkdtempSync(path.join(tmpdir(), 'proj-instr-'))
   try {
     writeFileSync(path.join(cwd, 'AGENTS.md'), 'PROJECT_RULE_ALPHA\n')
     writeFileSync(path.join(cwd, 'CLAUDE.md'), 'PROJECT_RULE_BETA\n')
-    const text = readProjectInstructions(`You are Claude Code.\nPrimary working directory: ${cwd}`)
-    assert.match(text, /PROJECT_RULE_ALPHA/)
-    assert.match(text, /PROJECT_RULE_BETA/)
-    assert.equal(readProjectInstructions(`Primary working directory: ${cwd}`, { exclude: 'PROJECT_RULE_ALPHA' }).includes('PROJECT_RULE_ALPHA'), false, 'delivered text is not duplicated')
+    const files = findInstructionFiles(`You are Claude Code.\nPrimary working directory: ${cwd}`, { home: false })
+    assert.deepEqual(files, [path.join(cwd, 'AGENTS.md'), path.join(cwd, 'CLAUDE.md')])
+    assert.ok(!findInstructionFiles(`Primary working directory: ${cwd}`, { exclude: 'PROJECT_RULE_ALPHA', home: false }).includes(path.join(cwd, 'AGENTS.md')), 'delivered file is skipped')
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }
 })
 
-test('harness not delivering AGENTS.md: the prompt carries the file read from disk', async () => {
+test('harness not delivering AGENTS.md: the prompt names the file, never inlines it', async () => {
   const cwd = mkdtempSync(path.join(tmpdir(), 'proj-live-'))
   try {
     writeFileSync(path.join(cwd, 'AGENTS.md'), 'DISK_SENTINEL_314\n')
@@ -178,9 +177,8 @@ test('harness not delivering AGENTS.md: the prompt carries the file read from di
     assert.equal(res.status, 200)
     await res.json()
     const p = fake.state.userMessages.at(-1).payload.custom_prompt
-    assert.ok(p.includes('DISK_SENTINEL_314'), 'disk instructions ride the prompt when the harness sends none')
-    const file = /are in (\S+\.md) — read it with `Read`/.exec(p)[1]
-    assert.ok(readFileSync(file, 'utf8').includes('DISK_SENTINEL_314'), 'and the harness file')
+    assert.ok(p.includes(path.join(cwd, 'AGENTS.md')), 'names the instruction file to read')
+    assert.ok(!p.includes('DISK_SENTINEL_314'), 'never inlines the file contents')
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }
