@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { startFakeQuick } from './helpers/fake-quick.mjs'
 import { handleChatCompletions } from '../lib/handler.mjs'
-import { detectHarnessName, pickReaderTool } from '../lib/harness.mjs'
+import { detectHarnessName, pickReaderTool, summarizeSkills, summarizeMcpServers } from '../lib/harness.mjs'
 
 let fake
 let outpostMgr
@@ -105,6 +105,44 @@ test('harnessFiles:false leaves the harness out of the prompt', async () => {
   })
   await res.json()
   assert.ok(!fake.state.userMessages.at(-1).payload.custom_prompt.includes('Harness:'))
+})
+
+test('summarizeSkills: Claude bullet list and OpenCode XML both parse', () => {
+  const claude = 'The following skills are available for use with the Skill tool:\n\n- build-gtk: Builds graph tools.\n- unity-cli: Controls Unity Editors.\n\nToday'
+  assert.deepEqual(summarizeSkills(claude), ['build-gtk', 'unity-cli'])
+  const opencode = '<available_skills>\n  <skill>\n    <id>agent-reach</id>\n    <name>agent-reach</name>\n  </skill>\n</available_skills>'
+  assert.deepEqual(summarizeSkills(opencode), ['agent-reach'])
+})
+
+test('summarizeMcpServers: mcp__ tools and instruction headers', () => {
+  const tools = [{ name: 'mcp__t3-code__ci_logs' }, { name: 'mcp__magpie__web-search__web_fetch' }, { name: 'Read' }]
+  assert.deepEqual(summarizeMcpServers(tools), ['t3-code', 'magpie'])
+  assert.deepEqual(summarizeMcpServers([], '# MCP Server Instructions\n\n## linear\n## magpie\n'), ['linear', 'magpie'])
+})
+
+test('prompt summarises skills + MCP servers; file keeps project instructions', async () => {
+  const system = `${systemText}\nThe following skills are available for use with the Skill tool:\n\n- probe-skill: does probe things.\n\n# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## probe-mcp\n`
+  const res = await handleChatCompletions({
+    body: {
+      model: 'smart',
+      tools: [fnTool('Read'), fnTool('mcp__probe-mcp__do_thing')],
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: '<system-reminder>\nContents of /tmp/CLAUDE.md (project instructions):\n\nPROJECT_SENTINEL_42\n</system-reminder>\n\nhi' },
+      ],
+    },
+    outpostMgr,
+    options: { identity: 'harness-summary-acct', log: () => {}, sessionDir: storeDir },
+  })
+  assert.equal(res.status, 200)
+  await res.json()
+  const p = fake.state.userMessages.at(-1).payload.custom_prompt
+  assert.match(p, /Its skills: probe-skill\./)
+  assert.match(p, /Its MCP servers: probe-mcp\./)
+  const file = /are in (\S+\.md) — read it with `Read`/.exec(p)[1]
+  const body = readFileSync(file, 'utf8')
+  assert.ok(body.includes('PROJECT_SENTINEL_42'), 'project instructions written to the harness file')
+  assert.ok(body.includes('probe-skill'), 'skills listed in the harness file')
 })
 
 test('no readable client tool: the prompt still names the app, without a file path', async () => {
