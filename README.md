@@ -301,9 +301,10 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{â
   system prompt with a short transport convention, so the model otherwise
   doesn't know which app it serves. The prompt then names the app and lists
   the harness's skills and MCP servers inline; when the client exposes a
-  read/shell tool, the full system prompt, the extracted project instructions
-  (AGENTS.md / CLAUDE.md), the skills and MCP servers, and the full tool
-  schemas are written to `<store>/harness/harness-<hash>.md` (mode `0600`,
+  read/shell tool, the full system prompt, the instruction files (AGENTS.md /
+  CLAUDE.md from the working directory and the usual home locations, whatever
+  the harness did not already send), the skills and MCP servers, and the full
+  tool schemas are written to `<store>/harness/harness-<hash>.md` (mode `0600`,
   newest 40 kept) and the prompt points at that file. Only the pointer rides
   the 64 KB frame; the model reads what was cut on demand. `false` disables the
   write and the pointer.
@@ -398,8 +399,9 @@ browser or in a private/incognito window, without signing out of the others.
   persisted to `thread-sessions.json` (no message content) so thread reuse
   survives plugin reloads.
 - With `harnessFiles` (default on), the caller's own system prompt, the
-  extracted project instructions (AGENTS.md / CLAUDE.md), the harness's skills
-  and MCP servers, and the full tool schemas are written to
+  instruction files (AGENTS.md / CLAUDE.md, read from the working directory and
+  the usual home locations when the harness did not deliver them), the
+  harness's skills and MCP servers, and the full tool schemas are written to
   `<store>/harness/harness-<hash>.md` (mode `0600`, newest 40 kept) so the
   prompt can point at them instead of clipping them to the 64 KB frame. It is
   the same text the client already sends this plugin; nothing else is written
