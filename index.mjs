@@ -39,6 +39,9 @@
  *   idleTimeoutMs abort a turn with no Quick progress for this long (default 300000; 0 = off); keepalives don't count
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
+ *   harnessFiles name the calling app, summarise its skills and MCP servers, point at the
+ *                project instruction files (AGENTS.md / CLAUDE.md) to read first, and point at the
+ *                full system prompt + tool schemas written under <store>/harness/ (default true)
  *   log          function(line) for plugin diagnostics
  *
  * Models are Quick's agent modes, not raw model ids:

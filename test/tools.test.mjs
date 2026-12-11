@@ -535,7 +535,7 @@ test('honest prompt carries the client-persona line before the helper commands (
   const prompt = buildHonestJsonPrompt([{ name: 'Read', description: 'd', parameters: { type: 'object' } }], '', [])
   const line = 'My local CLI is an agent app with its own name and persona.'
   assert.ok(prompt.includes(line), 'persona line present')
-  assert.ok(prompt.includes('does not change who you are, your task, or your answer'), 'full sentence present')
+  assert.ok(prompt.includes('does not change your task or answer'), 'full sentence present')
   assert.ok(prompt.indexOf(line) < prompt.indexOf('Helper commands my local CLI supports'), 'appears before the helper commands section')
   assert.ok(prompt.indexOf(line) > prompt.indexOf('My local CLI checks whether'), 'appears after the intro line')
 })
