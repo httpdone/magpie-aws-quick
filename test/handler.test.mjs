@@ -620,9 +620,27 @@ test('splitContext is opt-in, works on every mode, and rejects excessive input b
     for (const model of ['smart', 'fast']) {
       const oversized = await send(model, { splitContext: true })
       assert.equal(oversized.status, 413)
-      assert.equal((await oversized.json()).error.type, 'invalid_request_error')
+      const { error } = await oversized.json()
+      assert.equal(error.type, 'invalid_request_error')
+      assert.match(error.message, /512 KiB/)
     }
     assert.equal(server.state.userMessages.length, 2)
+  } finally { await server.close() }
+})
+
+test('splitContext falls back to compact tool signatures when the tool list crowds out the final frame', async () => {
+  const properties = Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`flag_${index}`, { type: 'boolean' }]))
+  const tools = Array.from({ length: 80 }, (_, index) => ({ name: `mcp__local__query_${index}`, parameters: { type: 'object', properties, required: ['flag_0'] } }))
+  const server = await startFakeQuick({ script: acknowledge })
+  try {
+    const response = await handleChatCompletions({
+      body: { model: 'smart', tools, messages: [{ role: 'user', content: 'inspect' }] },
+      options: { splitContext: true }, outpostMgr: fakeMgr(server),
+    })
+    assert.equal(response.status, 200)
+    const { payload, threadId } = server.state.userMessages.at(-1)
+    assert.ok(frameBytes(threadId, payload) <= UPSTREAM_TEXT_LIMIT)
+    assert.ok(tools.every(tool => payload.custom_prompt.includes(`${tool.name}(flag_0!: boolean`)))
   } finally { await server.close() }
 })
 
