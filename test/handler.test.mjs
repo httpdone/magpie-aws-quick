@@ -344,6 +344,18 @@ test('session-key does not leak across different session ids', async () => {
   assert.notEqual(msgs.at(-1).threadId, msgs.at(-2).threadId, 'different session id must not resume')
 })
 
+test('concurrent requests on one outpost share a single socket handshake', async () => {
+  const server = await startFakeQuick({})
+  try {
+    const outpost = await fakeMgr(server).ensure()
+    const outpostMgr = { ensure: async () => outpost }
+    const send = messages => handleChatCompletions({ body: { model: 'smart', messages }, outpostMgr })
+    const replies = await Promise.all([send([{ role: 'user', content: 'one' }]), send([{ role: 'user', content: 'two' }])])
+    assert.deepEqual(replies.map(reply => reply.status), [200, 200])
+    assert.equal(server.state.sessionConnects.length, 1)
+  } finally { await server.close() }
+})
+
 test('session_connect carries surface/outpost/appVersion; ping gets pong', async () => {
   await req({ model: 'fast', messages: [{ role: 'user', content: 'ping test' }] })
   // wait a beat for the ping interval? No — ping is on a 25s timer; just assert connect frame.
