@@ -940,6 +940,43 @@ test('an error event before headerWaitMs still fails with an HTTP status', async
   }
 })
 
+for (const stream of [false, true]) {
+  test(`server turn_aborted after partial output fails without replay (stream=${stream})`, async () => {
+    const server = await startFakeQuick({
+      script: payload => server.state.userMessages.length === 1 ? defaultScript(payload) : [
+        { type: 'text_delta', payload: { delta: 'partial' } },
+        { type: 'turn_aborted' },
+      ],
+    })
+    try {
+      const sessions = createSessionStore()
+      const messages = [{ role: 'user', content: 'first' }]
+      const send = streaming => handleChatCompletions({
+        body: { model: 'smart', messages, stream: streaming }, sessions, outpostMgr: fakeMgr(server),
+      })
+      const first = await (await send(false)).json()
+      messages.push(first.choices[0].message, { role: 'user', content: 'second' })
+      const response = await send(stream)
+      if (stream) {
+        assert.equal(response.status, 200)
+        const events = await readSse(response)
+        assert.ok(events.some(event => event.choices?.[0].delta.content === 'partial'))
+        assert.equal(events.at(-2).error?.code, 502)
+        assert.match(events.at(-2).error.message, /turn_aborted/)
+        assert.ok(events.at(-1).done)
+        assert.ok(!events.some(event => event.choices?.[0].finish_reason))
+      } else {
+        assert.equal(response.status, 502)
+        assert.match((await response.json()).error.message, /turn_aborted/)
+      }
+      const sent = server.state.userMessages
+      assert.equal(sent.length, 2)
+      assert.equal(sent[1].threadId, sent[0].threadId)
+      assert.equal(server.state.stopGenerations.length, 0)
+    } finally { await server.close() }
+  })
+}
+
 test('tool_start surfaces as [Quick: name] reasoning; showQuickTools:false hides it', async () => {
   const f = await startFakeQuick({
     script: (p) => [
@@ -1196,6 +1233,42 @@ test('client-tool match is case-insensitive but emits the canonical spelling', a
 })
 
 // ---------- post-salvage history repair ----------
+
+test('salvage accepts a stop acknowledgement but a new turn_aborted still retries before output', async () => {
+  const server = await startFakeQuick({
+    staleStop: 'turn_aborted',
+    script: payload => {
+      if (server.state.userMessages.length === 1) return nativeWriteSeq().slice(0, 4)
+      if (server.state.userMessages.length === 2) return [{ type: 'turn_aborted', turn_message_id: payload.message_id }]
+      return defaultScript(payload)
+    },
+  })
+  try {
+    const outpost = await fakeMgr(server).ensure()
+    const sessions = createSessionStore()
+    const messages = [{ role: 'user', content: 'write a file' }]
+    const send = () => handleChatCompletions({
+      body: { model: 'smart', messages, tools: [fnTool('Write')] },
+      options: { toolConvention: 'tag', idleTimeoutMs: 1500 }, sessions, outpostMgr: { ensure: async () => outpost },
+    })
+    const first = await (await send()).json()
+    const { message, finish_reason } = first.choices[0]
+    assert.equal(finish_reason, 'tool_calls')
+    assert.equal(message.tool_calls.length, 1)
+    assert.equal(message.tool_calls[0].function.name, 'Write')
+    messages.push(message, { role: 'tool', tool_call_id: message.tool_calls[0].id, content: 'file created' })
+    const second = await send()
+    assert.equal(second.status, 200)
+    assert.match((await second.json()).choices[0].message.content, /echo:/)
+    const sent = server.state.userMessages
+    assert.equal(server.state.sessionConnects.length, 1)
+    assert.equal(server.state.stopGenerations.length, 1)
+    assert.equal(server.state.stopGenerations[0].thread_id, sent[0].threadId)
+    assert.equal(sent.length, 3)
+    assert.equal(sent[1].threadId, sent[0].threadId)
+    assert.notEqual(sent[2].threadId, sent[0].threadId)
+  } finally { await server.close() }
+})
 
 test('after a native salvage, the next reused turn restates the call once, before the tool result', async () => {
   // Turn 1 natively calls Write (salvage → stop_generation). Turns 2+ answer
@@ -3033,10 +3106,12 @@ test('session-key fallback rejects gateway call_text_N results the entry never m
 
 test('mid-stream "Something went wrong" cutoff after reasoning drains stale tail and continues in-stream on the same thread', async () => {
   let turnNum = 0
+  let stoppedMessageId
   const f = await startFakeQuick({
-    script: () => {
+    script: payload => {
       turnNum++
       if (turnNum === 1) {
+        stoppedMessageId = payload.message_id
         return [
           { type: 'message_start', payload: { role: 'assistant' } },
           { type: 'thinking_delta', payload: { delta: 'Planning the voxel village terrain and observation tower.' } },
@@ -3051,6 +3126,7 @@ test('mid-stream "Something went wrong" cutoff after reasoning drains stale tail
       return [
         { type: 'message_start', payload: { role: 'assistant' } },
         { type: 'thinking_delta', payload: { delta: 'Resuming from observation tower and emitting Write.' } },
+        { type: 'turn_aborted', turn_message_id: stoppedMessageId },
         { type: 'text_delta', payload: { delta: '```json\n{"status":"need_tool","calls":[{"name":"Write","input":{"file_path":"scene.js","content":"ok"}}]}\n```' } },
         { type: 'turn_usage', payload: { input_tokens: 120, output_tokens: 40 } },
         { type: 'message_complete', payload: {} },

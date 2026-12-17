@@ -101,6 +101,25 @@ test('stop() settle falls back to the 3s timeout when no terminal arrives', asyn
   await f.close()
 })
 
+test('turn_aborted acknowledging our stop ends only the stopped waiter', { timeout: 5000 }, async () => {
+  const server = await startFakeQuick({
+    staleStop: 'turn_aborted',
+    script: () => [{ type: 'text_delta', payload: { delta: 'partial' } }],
+  })
+  const socket = socketFor(server)
+  try {
+    const threadId = crypto.randomUUID()
+    const turn = socket.turn(threadId, { text: 'test', message_id: crypto.randomUUID() })
+    assert.equal((await turn.next()).value.type, 'text_delta')
+    await socket.stop(threadId)
+    assert.equal((await turn.next()).done, true)
+    assert.equal(server.state.stopGenerations.length, 1)
+  } finally {
+    await socket.close()
+    await server.close()
+  }
+})
+
 test('status events carrying only payload.thread_id reach their own thread, not every waiter', async () => {
   const f = await startFakeQuick({
     script: async (p, { threadId }) => {
