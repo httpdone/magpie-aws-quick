@@ -650,6 +650,9 @@ test('splitContext propagates fragment and final-turn failures before streaming 
   for (const [event, status, final] of [
     [{ type: 'error', code: 'usage_limit' }, 429],
     [{ type: 'guardrail_blocked', payload: { code: 'usage_limit' } }, 429],
+    [{ type: 'guardrail_blocked' }, 400],
+    [{ type: 'error', payload: { message: 'That content did not pass our automated check.' } }, 400],
+    [{ type: 'guardrail_blocked' }, 400, true],
     [{ type: 'tool_start' }, 502],
     [{ type: 'turn_aborted' }, 499],
     [{ type: 'stream_ended' }, 502],
@@ -892,6 +895,79 @@ test('usage across agentic steps reports the latest prompt, not the sum', async 
 // ---------- early headers / Quick tool notes / idle watchdog ----------
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+test('Quick content rejections never resend a reused thread', async () => {
+  for (const event of [
+    { type: 'guardrail_blocked', payload: { reason: 'blocked' } },
+    { type: 'error', message: 'That content did not pass our automated check. Try asking again.' },
+    { type: 'error', payload: { error: { message: 'That content did not pass our automated check.' } } },
+    { type: 'message_complete', payload: { text: 'That content did not pass our automated check. Try asking again - a small rephrase usually helps.' } },
+    { type: 'text_delta', payload: { delta: 'That content did not pass our automated check.' } },
+  ]) {
+    let first = true
+    const server = await startFakeQuick({ script(payload) {
+      if (!first) return [event, { type: 'message_complete', payload: {} }]
+      first = false
+      return defaultScript(payload)
+    } })
+    try {
+      const sessions = createSessionStore()
+      const messages = [{ role: 'user', content: 'opening' }]
+      const send = stream => handleChatCompletions({
+        sessions, body: { messages, model: 'smart', stream }, outpostMgr: fakeMgr(server),
+      })
+      messages.push((await (await send(false)).json()).choices[0].message, { role: 'user', content: 'second' })
+      const response = await send(true)
+      assert.equal(server.state.userMessages.length, 2)
+      assert.equal(server.state.userMessages[0].threadId, server.state.userMessages[1].threadId)
+      assert.equal(response.status, 400)
+      assert.equal((await response.json()).error.type, 'content_filter')
+    } finally { await server.close() }
+  }
+})
+
+test('Quick late content rejection is a stream error without a success finish', async () => {
+  const server = await startFakeQuick({ script: () => [
+    { type: 'text_delta', payload: { delta: 'partial' } },
+    { type: 'guardrail_blocked', payload: { message: 'blocked' } },
+  ] })
+  try {
+    const response = await handleChatCompletions({
+      outpostMgr: fakeMgr(server), body: { model: 'smart', stream: true, messages: [{ role: 'user', content: 'test' }] },
+    })
+    const events = await readSse(response)
+    assert.deepEqual(events.at(-2).error, { message: 'blocked', type: 'content_filter', code: 400 })
+    assert.equal(events.some(event => event.choices?.[0].finish_reason), false)
+    assert.equal(events.at(-1).done, true)
+  } finally { await server.close() }
+})
+
+test('delayed rejection after the header deadline and quoted text', async () => {
+  const phrase = 'That content did not pass our automated check.'
+  for (const suffix of ['', ' This sentence is an example.']) {
+    const server = await startFakeQuick({ script: async () => {
+      await new Promise(resolve => setTimeout(resolve, 55))
+      return [
+        { type: 'text_delta', payload: { delta: phrase.slice(0, 12) } },
+        { type: 'text_delta', payload: { delta: phrase.slice(12) + suffix } },
+        { type: 'message_complete', payload: {} },
+      ]
+    } })
+    try {
+      const response = await handleChatCompletions({
+        body: { model: 'smart', stream: true, messages: [{ role: 'user', content: 'test' }] },
+        options: { headerWaitMs: 15 }, outpostMgr: fakeMgr(server),
+      })
+      assert.equal(response.status, 200)
+      const events = await readSse(response)
+      if (suffix) assert.equal(events.find(event => event.choices?.[0].delta.content)?.choices[0].delta.content, phrase + suffix)
+      else {
+        assert.equal(events.at(-2).error.type, 'content_filter')
+        assert.equal(events.some(event => event.choices?.[0].finish_reason), false)
+      }
+    } finally { await server.close() }
+  }
+})
 
 test('streaming returns headers after headerWaitMs even while Quick is silent', async () => {
   let emitted = false
