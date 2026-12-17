@@ -205,6 +205,36 @@ test('huge system prompt + large toolset still delivers the user question', asyn
   assert.ok(frameBytes(p.thread_id, p) <= UPSTREAM_TEXT_LIMIT)
 })
 
+test('reusing a thread claims every cached alias of that thread', async () => {
+  const gate = Promise.withResolvers()
+  const server = await startFakeQuick({ script: async payload => {
+    if (payload.text === 'next') await gate.promise
+    return defaultScript(payload)
+  } })
+  try {
+    const outpost = await fakeMgr(server).ensure()
+    const outpostMgr = { ensure: async () => outpost }
+    const sessions = createSessionStore()
+    const messages = [{ role: 'user', content: 'opening' }]
+    const send = (history, sessionKey) => handleChatCompletions({ body: { model: 'smart', messages: history }, sessions, outpostMgr, options: { sessionKey } })
+    const first = await send(messages, 'same')
+    const reply = (await first.json()).choices[0].message
+    const threadId = server.state.userMessages.at(-1).threadId
+    assert.ok(sessions.findEntry(entry => entry.threadId === threadId), 'the first turn cached the thread')
+    messages.push(reply, { role: 'user', content: 'next' })
+    const pending = send(messages, 'same')
+    for (let attempt = 0; attempt < 100 && server.state.userMessages.length < 2; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(server.state.userMessages.length, 2)
+    assert.equal(sessions.findEntry(entry => entry.threadId === threadId), undefined, 'every alias must be claimed with the thread')
+    gate.resolve()
+    const second = await pending
+    assert.equal(second.status, 200)
+    assert.equal(server.state.userMessages.at(-1).threadId, threadId)
+  } finally { await server.close() }
+})
+
 test('thread reuse: extended conversation continues the same thread with delta only', async () => {
   const sessions = createSessionStore()
   const u1 = { role: 'user', content: 'remember teal' }
