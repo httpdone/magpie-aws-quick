@@ -717,6 +717,35 @@ test('splitContext budgets escaped system instructions before tools and images',
   }
 })
 
+test('splitContext downgrades STORED-N priming frames to agent_mode fast while the final frame keeps the caller\'s mode', async () => {
+  const server = await startFakeQuick({ script: acknowledge })
+  try {
+    const response = await handleChatCompletions({
+      body: { model: 'smart', messages: [{ role: 'user', content: 'x'.repeat(90000) }] },
+      outpostMgr: fakeMgr(server), options: { splitContext: true },
+    })
+    assert.equal(response.status, 200)
+    const frames = server.state.userMessages.map(m => m.payload)
+    assert.ok(frames.length > 1)
+    for (const frame of frames.slice(0, -1)) assert.equal(frame.agent_mode, 'fast')
+    assert.equal(frames.at(-1).agent_mode, 'smart')
+  } finally { await server.close() }
+})
+
+test('splitContext keeps priming frames on the caller\'s agent_mode when primeFastMode is false', async () => {
+  const server = await startFakeQuick({ script: acknowledge })
+  try {
+    const response = await handleChatCompletions({
+      body: { model: 'smart', messages: [{ role: 'user', content: 'x'.repeat(90000) }] },
+      outpostMgr: fakeMgr(server), options: { splitContext: true, primeFastMode: false },
+    })
+    assert.equal(response.status, 200)
+    const frames = server.state.userMessages.map(m => m.payload)
+    assert.ok(frames.length > 1)
+    for (const frame of frames) assert.equal(frame.agent_mode, 'smart')
+  } finally { await server.close() }
+})
+
 test('usage carries Quick cost, context window and resolved model', async () => {
   const f = await startFakeQuick({
     script: () => [

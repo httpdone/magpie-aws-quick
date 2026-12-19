@@ -42,6 +42,7 @@
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
  *   splitContext send oversized input in acknowledged turns (default false, uses additional requests)
+ *   primeFastMode downgrade priming/acknowledgement frames (splitContext's STORED-N chunks, oversized permission-review policy priming) to agent_mode 'fast'; the final/review turn always answers in the caller's requested mode (default true)
  *   clipArchive   write the turns dropped by the 60KB frame to <store>/threads/ and point at them (default false; opt-in, writes your content to disk)
  *   clipArchiveUpload also upload that file as a thread attachment (default false; opt-in, needs clipArchive)
  *   log          function(line) for plugin diagnostics

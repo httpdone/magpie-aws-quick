@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { textOf, modeFor, effortFor, renderTranscript, renderDelta, byteLen, capText, UPSTREAM_TEXT_LIMIT, imagesOf, pickImages, MAX_UPLOAD_IMAGE_BYTES, MAX_UPLOADS, MAX_UPLOAD_TOTAL_BYTES } from '../lib/translate.mjs'
+import { textOf, modeFor, effortFor, renderTranscript, renderDelta, byteLen, capText, UPSTREAM_TEXT_LIMIT, imagesOf, pickImages, MAX_UPLOAD_IMAGE_BYTES, MAX_UPLOADS, MAX_UPLOAD_TOTAL_BYTES, planContext } from '../lib/translate.mjs'
 
 test('textOf handles strings, parts arrays, and junk', () => {
   assert.equal(textOf('hi'), 'hi')
@@ -408,4 +408,26 @@ test('renderDelta: a fresh tool-result user message is not capped at 20KB when b
   ], { maxBytes: 43375, stats })
   assert.ok(byteLen(three) <= 43375)
   assert.equal(stats.truncated, true, 'a real overflow is still reported')
+})
+
+test('planContext downgrades STORED-N priming frames to agent_mode fast by default; the final frame keeps the caller\'s mode', () => {
+  const threadId = 'thread-fast-prime-1'
+  const base = { message_id: 'm1', agent_mode: 'smart', thinking_effort: 'high' }
+  const text = 'Q'.repeat(100 * 1024)
+  const payload = { ...base, text }
+  const { parts, final } = planContext(threadId, base, payload, '')
+  assert.ok(parts.length > 0)
+  for (const { frame } of parts) assert.equal(frame.agent_mode, 'fast')
+  assert.equal(final.agent_mode, 'smart')
+})
+
+test('planContext keeps priming frames on the inherited agent_mode when primeFastMode is false', () => {
+  const threadId = 'thread-fast-prime-2'
+  const base = { message_id: 'm2', agent_mode: 'smart' }
+  const text = 'Q'.repeat(100 * 1024)
+  const payload = { ...base, text }
+  const { parts, final } = planContext(threadId, base, payload, '', false)
+  assert.ok(parts.length > 0)
+  for (const { frame } of parts) assert.equal(frame.agent_mode, 'smart')
+  assert.equal(final.agent_mode, 'smart')
 })

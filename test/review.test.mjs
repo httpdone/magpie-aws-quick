@@ -163,3 +163,32 @@ test('a partial answer before a tool or guardrail event cannot become a permissi
     } finally { await f.close() }
   }
 })
+
+test('priming chunks for an oversized policy downgrade to agent_mode fast while the review turn keeps the caller\'s mode', async () => {
+  const f = await startFakeQuick({ script: () => done('<block>no</block>') })
+  try {
+    const outpostMgr = manager(f)
+    const policy = 'You are a security monitor for autonomous AI coding agents.\n' + 'F'.repeat(100 * 1024) + '\nReport in a <block> field (fast-mode check).'
+    const body = { model: 'smart', stream: false, messages: [{ role: 'system', content: policy }, { role: 'user', content: evidence }] }
+    const r = await handleChatCompletions({ body, outpostMgr })
+    assert.equal(r.status, 200)
+    const msgs = f.state.userMessages
+    assert.equal(msgs.length, 4)
+    for (const m of msgs.slice(0, 3)) assert.equal(m.payload.agent_mode, 'fast')
+    assert.equal(msgs[3].payload.agent_mode, 'smart')
+  } finally { await f.close() }
+})
+
+test('primeFastMode:false keeps policy-priming chunks on the caller\'s agent_mode', async () => {
+  const f = await startFakeQuick({ script: () => done('<block>no</block>') })
+  try {
+    const outpostMgr = manager(f)
+    const policy = 'You are a security monitor for autonomous AI coding agents.\n' + 'G'.repeat(100 * 1024) + '\nReport in a <block> field (fast-mode opt-out check).'
+    const body = { model: 'smart', stream: false, messages: [{ role: 'system', content: policy }, { role: 'user', content: evidence }] }
+    const r = await handleChatCompletions({ body, outpostMgr, options: { primeFastMode: false } })
+    assert.equal(r.status, 200)
+    const msgs = f.state.userMessages
+    assert.equal(msgs.length, 4)
+    for (const m of msgs) assert.equal(m.payload.agent_mode, 'smart')
+  } finally { await f.close() }
+})
