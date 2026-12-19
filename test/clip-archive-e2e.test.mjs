@@ -126,3 +126,56 @@ test('clipArchive leaves a transcript that fits untouched (no reserve held back)
   assert.equal(await small({ clipArchive: true }), await small({}))
   assert.equal(clips().length, before, 'nothing is written when nothing was dropped')
 })
+
+// --- single oversized tool result / user turn (not the multi-drop path above) ---
+
+const oneBigTool = () => ([
+  { role: 'user', content: 'run the build and show me the full log' },
+  { role: 'assistant', content: 'running it now' },
+  { role: 'tool', name: 'exec_command', content: 'L'.repeat(90000) },
+  { role: 'user', content: 'what happened' },
+])
+
+const sendWith = async (messages, options) => {
+  fake.state.userMessages.length = 0
+  const res = await handleChatCompletions({
+    body: { model: 'smart', messages, tools },
+    outpostMgr,
+    options: { toolConvention: 'json', identity: 'clip-single-test', ...options },
+  })
+  await res.text()
+  return fake.state.userMessages[0].payload
+}
+
+test('without clipArchive, a single oversized tool result still gets the old middle-omitted marker', async () => {
+  const sent = await sendWith(oneBigTool(), { toolConvention: 'tag' })
+  assert.match(sent.text, /middle omitted to fit Quick's frame/)
+  assert.doesNotMatch(sent.text, /archived verbatim/)
+})
+
+test('clipArchive archives a single oversized tool result verbatim and points at it, without touching the multi-drop path', async () => {
+  const sent = await sendWith(oneBigTool(), { clipArchive: true, toolConvention: 'tag' })
+  assert.match(sent.text, /archived verbatim/)
+  assert.match(sent.text, /Full text on disk: /)
+  assert.doesNotMatch(sent.text, /earlier message\(s\) omitted for transport size/, 'this is the single-item path, not the multi-drop one')
+  // `tools` here is the raw OpenAI-style tool-definition list (objects, not
+  // bare names) — the note must name the reader tool, not stringify the object.
+  assert.match(sent.text, /`exec_command`/, 'the archive note must name the reader tool')
+  assert.doesNotMatch(sent.text, /\[object Object\]/, 'raw tool-definition objects must never be stringified directly')
+  const file = sent.text.match(/Full text on disk: (\S+)/)[1]
+  assert.ok(existsSync(file), `archive file missing: ${file}`)
+  assert.ok(readFileSync(file, 'utf8').includes('L'.repeat(90000)), 'the full tool result must be archived verbatim')
+})
+
+test('clipArchive also archives a single oversized user turn verbatim', async () => {
+  const big = 'U'.repeat(50000)
+  const sent = await sendWith([{ role: 'user', content: 'short start' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: big }], { clipArchive: true })
+  assert.match(sent.text, /archived verbatim/)
+  const file = sent.text.match(/Full text on disk: (\S+)/)[1]
+  assert.ok(readFileSync(file, 'utf8').includes(big))
+})
+
+test('the single-item frame still stays inside the transport budget', async () => {
+  const sent = await sendWith(oneBigTool(), { clipArchive: true, toolConvention: 'tag' })
+  assert.ok(Buffer.byteLength(sent.text) < 60 * 1024, `frame is ${Buffer.byteLength(sent.text)} bytes`)
+})
