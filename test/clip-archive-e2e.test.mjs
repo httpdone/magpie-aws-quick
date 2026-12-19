@@ -11,8 +11,9 @@ import { mkdtempSync, existsSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { startFakeQuick } from './helpers/fake-quick.mjs'
+import { startFakeQuick, defaultScript } from './helpers/fake-quick.mjs'
 import { handleChatCompletions } from '../lib/handler.mjs'
+import { frameBytes, UPSTREAM_TEXT_LIMIT } from '../lib/translate.mjs'
 
 let fake
 let outpostMgr
@@ -125,4 +126,68 @@ test('clipArchive leaves a transcript that fits untouched (no reserve held back)
   const before = clips().length
   assert.equal(await small({ clipArchive: true }), await small({}))
   assert.equal(clips().length, before, 'nothing is written when nothing was dropped')
+})
+
+// Hybrid mode: clipArchive + splitContext together. Older history drops and
+// archives locally via clipArchive; splitContext fragments into STORED-N
+// parts only if the latest un-archived turn still overflows the 60KB frame.
+function hybridAck(payload) {
+  const ack = payload.text.match(/\nReply only with (STORED-\d+)$/)?.[1]
+  return ack
+    ? [{ type: 'turn_usage', payload: { input_tokens: 10, output_tokens: 1 } }, { type: 'message_complete', payload: { text: ack } }]
+    : defaultScript(payload)
+}
+
+test('hybrid: clipArchive archives older history and splitContext needs zero STORED-N parts when the latest turn fits', async () => {
+  const sent = await send({ clipArchive: true, splitContext: true })
+  assert.ok(sent, 'a user_message must have been sent')
+  assert.match(sent.text, /earlier message\(s\) omitted for transport size/)
+  assert.match(sent.text, /Full text on disk: /)
+  assert.doesNotMatch(sent.text, /STORED-/)
+  assert.equal(fake.state.userMessages.length, 1, 'the archived history already fit one frame, so no STORED-N fragments were needed')
+  assert.ok(Buffer.byteLength(sent.text) < 60 * 1024)
+})
+
+test('hybrid: single-flag regression — splitContext alone never archives, clipArchive alone never fragments', async () => {
+  const splitOnly = await send({ splitContext: true })
+  assert.doesNotMatch(splitOnly.text, /Full text on disk:/, 'splitContext alone must not switch archiving on')
+  assert.equal(fake.state.userMessages.length, 1, 'this history fits one 60KB frame even unarchived')
+
+  const archiveOnly = await send({ clipArchive: true })
+  assert.match(archiveOnly.text, /Full text on disk: /)
+  assert.equal(fake.state.userMessages.length, 1, 'clipArchive alone never produces STORED-N fragments')
+})
+
+test('hybrid: splitContext fragments only the still-oversized latest turn after older history is archived', async () => {
+  const bigServer = await startFakeQuick({ script: hybridAck })
+  try {
+    const bigOutpostMgr = {
+      ensure: async () => ({
+        outpostId: async () => 'outpost-hybrid-split',
+        session: async () => ({ ws_host: bigServer.wsHost, id_token: 't', usable_until: Math.floor(Date.now() / 1000) + 600 }),
+      }),
+    }
+    const messages = [
+      { role: 'user', content: 'build a passing v19 and verify it before committing' },
+      ...Array.from({ length: 15 }, (_, i) => ({ role: 'assistant', content: `step ${i}: ` + 'D'.repeat(4000) })),
+      { role: 'user', content: 'E'.repeat(90000) },
+    ]
+    const res = await handleChatCompletions({
+      body: { model: 'smart', messages, tools },
+      outpostMgr: bigOutpostMgr,
+      options: { toolConvention: 'json', identity: 'clip-hybrid-split', clipArchive: true, splitContext: true },
+    })
+    assert.equal(res.status, 200)
+    const frames = bigServer.state.userMessages.map((m) => m.payload)
+    assert.ok(frames.length > 1, 'the oversized latest turn must still need STORED-N fragments even after archiving')
+    for (const frame of frames) assert.ok(frameBytes(frame.thread_id, frame) <= UPSTREAM_TEXT_LIMIT)
+    const joined = frames.map((f) => f.text.replace(/^.*?\n/, '').replace(/\nReply only with STORED-\d+$/, '')).join('')
+    assert.match(joined, /earlier message\(s\) omitted for transport size|Full text on disk:/, 'the archive note must survive into the fragmented frames')
+    assert.ok(joined.includes('E'.repeat(200)), 'the oversized latest turn is delivered whole across fragments, not truncated')
+
+    const files = readdirSync(path.join(clipRoot, 'threads')).filter((f) => f.endsWith('.md'))
+    assert.ok(files.length > 0, 'the dropped older history must be archived to disk')
+    const archived = files.map((f) => readFileSync(path.join(clipRoot, 'threads', f), 'utf8')).join('')
+    assert.ok(archived.includes('D'.repeat(4000)), 'archived file holds the dropped assistant turns verbatim')
+  } finally { await bigServer.close() }
 })
