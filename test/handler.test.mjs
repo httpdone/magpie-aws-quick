@@ -1550,6 +1550,54 @@ test('large toolset degrades to compact typed signatures and surfaces truncation
   assert.match(sse, /64KB/, 'surfaces truncation note when internal PREAMBLE_CAP downgrade occurs')
 })
 
+function bigToolset(n = 60) {
+  return Array.from({ length: n }, (_, i) => ({
+    type: 'function',
+    function: {
+      name: `verbose_tool_${i}`,
+      description: `does work ${i}`,
+      parameters: {
+        type: 'object',
+        required: ['param_0'],
+        properties: Object.fromEntries(Array.from({ length: 18 }, (_, j) => [`param_${j}`, { type: 'string', minLength: 1, maxLength: 100 }])),
+      },
+    },
+  }))
+}
+
+test('json mode: large toolset degrades the honest-JSON prompt to compact signatures and surfaces the 64KB note', async () => {
+  const tools = bigToolset()
+  const res = await handleChatCompletions({
+    body: { model: 'fast', stream: true, messages: [{ role: 'user', content: 'pick a tool' }], tools },
+    outpostMgr,
+    options: { identity: 'json-degrade-acct', log: () => {} },
+  })
+  assert.equal(res.status, 200)
+  const sse = await res.text()
+  const sent = fake.state.userMessages.at(-1).payload.custom_prompt
+  assert.ok(sent.includes('compact signatures'), 'degrades to compact typed signatures')
+  assert.ok(sent.includes('verbose_tool_0(param_0!: string, param_1?: string'), 'preserves param names and types')
+  assert.ok(!sent.includes('"minLength"'), 'raw per-tool JSON schema no longer rides whole')
+  assert.match(sse, /64KB/, 'surfaces the 64KB note on the internal cascade downgrade')
+})
+
+test('json mode + splitContext: large toolset degrades the honest-JSON prompt the same way', async () => {
+  const tools = bigToolset()
+  const res = await handleChatCompletions({
+    body: { model: 'fast', messages: [{ role: 'user', content: 'pick a tool' }], tools },
+    outpostMgr,
+    options: { identity: 'json-split-degrade-acct', log: () => {}, splitContext: true },
+  })
+  assert.equal(res.status, 200)
+  await res.json()
+  const sent = fake.state.userMessages.at(-1).payload.custom_prompt
+  assert.ok(!sent.includes('"minLength"'), 'raw per-tool JSON schema no longer rides whole under splitContext either')
+  assert.ok(
+    sent.includes('compact signatures') || sent.includes('parameter schemas omitted') || sent.includes('names only'),
+    'degrades to a smaller tier under splitContext too',
+  )
+})
+
 test('reused thread delivers 36KB single and 2x22KB parallel tool results untruncated when frame has room', async () => {
   const sessions = createSessionStore()
   const tools = [fnTool('Read')]

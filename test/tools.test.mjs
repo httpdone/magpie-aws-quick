@@ -576,6 +576,42 @@ test('byte-based prefs cap never splits a multibyte character', () => {
   }
 })
 
+test('buildHonestJsonPrompt degrades tool list: full -> compact -> lite -> namesOnly', () => {
+  const tools = [
+    { name: 'read_file', description: 'Read a file from disk', parameters: { type: 'object', required: ['path'], properties: { path: { type: 'string' }, encoding: { type: 'string' } } } },
+    { name: 'write_file', description: 'Write a file to disk', parameters: { type: 'object', required: ['path', 'content'], properties: { path: { type: 'string' }, content: { type: 'string' } } } },
+  ]
+  const full = buildHonestJsonPrompt(tools, '', [])
+  assert.ok(full.includes('input_schema'), 'full tier keeps raw schema')
+  assert.ok(full.includes('\nHelper commands my local CLI supports:'), 'full tier header carries no tier note')
+
+  const compact = buildHonestJsonPrompt(tools, '', [], { compact: true })
+  assert.ok(!compact.includes('input_schema'), 'compact tier drops raw schema')
+  assert.ok(compact.includes('- read_file(path!: string, encoding?: string): Read a file from disk'), 'compact keeps typed signature')
+  assert.ok(compact.includes('(compact signatures; ! = required)'), 'compact tier notes itself in the header')
+
+  const lite = buildHonestJsonPrompt(tools, '', [], { lite: true })
+  assert.ok(!lite.includes('path!:') && !lite.includes('path?:'), 'lite tier omits typed parameter signatures')
+  assert.ok(lite.includes('- read_file: Read a file from disk'), 'lite keeps name + description')
+  assert.ok(lite.includes('(parameter schemas omitted'), 'lite tier notes itself')
+
+  const names = buildHonestJsonPrompt(tools, '', [], { namesOnly: true })
+  assert.ok(names.includes('- read_file') && names.includes('- write_file'), 'names tier keeps bare names')
+  assert.ok(!names.includes('Read a file from disk'), 'names tier drops descriptions')
+  assert.ok(names.includes('(names only'), 'names tier notes itself')
+})
+
+test('buildHonestJsonPrompt caps per-tool schema by UTF-8 byte length, not UTF-16 length', () => {
+  // 220 two-byte-ish enum values keep JSON.stringify(schema).length at 1718
+  // (<= the old char-based 2048 cap, so unfixed code would NOT degrade) while
+  // its UTF-8 byteLen is 2598 (> 2048) — the byte-based cap must still catch it.
+  const enumVals = Array.from({ length: 220 }, (_, i) => `选项${i}`)
+  const tools = [{ name: 'pick', description: 'pick one', parameters: { type: 'object', properties: { choice: { type: 'string', enum: enumVals } } } }]
+  const prompt = buildHonestJsonPrompt(tools, '', [])
+  assert.ok(!prompt.includes('选项219'), 'oversized-by-bytes schema degrades instead of dumping the raw enum')
+  assert.ok(prompt.includes('"keys":["choice"]'), 'falls back to the bounded key-only shape')
+})
+
 test('honest prompt carries the client-persona line before the helper commands (#38)', () => {
   const prompt = buildHonestJsonPrompt([{ name: 'Read', description: 'd', parameters: { type: 'object' } }], '', [])
   const line = 'My local CLI is an agent app with its own name and persona.'
