@@ -78,6 +78,7 @@ const BASE_MODEL = {
   // layered on top as a <tool_call> text convention (lib/tools.mjs).
   tool_call: true,
   api: { url: BASE, npm: '@ai-sdk/openai-compatible' },
+  variants: { none: {}, low: {}, medium: {}, high: {}, max: {} },
   capabilities: {
     temperature: false,
     reasoning: true,
