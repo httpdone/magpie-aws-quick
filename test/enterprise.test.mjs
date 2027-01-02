@@ -16,7 +16,6 @@ const discovery = {
   tenantUrl, region, clientId: 'public-client', namespace: 'default',
   authEndpoint: auth + '/authorize', tokenEndpoint: auth + '/token',
 }
-const jwt = (payload) => 'fixture.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.sig'
 const surface = url => new URL(url).searchParams.get('qwSurface').split(':')
 const redirect = async (base, nonce) => fetch(base + '/callback?' + new URLSearchParams({ nonce, ...discovery }), { redirect: 'manual' })
 
@@ -33,10 +32,14 @@ test('SSO signs in through Quick, isolates the tenant and persists rotated gatew
     if (url === auth + '/token') {
       const grant = new URLSearchParams(init.body)
       return Response.json(grant.has('code')
-        ? { access_token: 'opaque', id_token: jwt({ sub: 'alice', email: 'a@example.org' }), refresh_token: 'first', expires_in: 60 }
+        ? { access_token: 'opaque', refresh_token: 'first', expires_in: 60 }
         : { access_token: 'new', refresh_token: 'rotated', expires_in: 3600 })
     }
     if (url === tenantUrl + '/v1/discovery') return Response.json({ cellHost: cell })
+    if (url === tenantUrl + '/identityservice/users/currentUser') return Response.json({
+      AccountName: 'example', AwsAccountId: '123456789012',
+      User: { Arn: 'arn:aws:quicksight:ap-southeast-1:123456789012:user/default/alice', Email: 'a@example.org', UserName: 'alice', groupNames: ['private-group'] },
+    })
     throw Error('unexpected request')
   }
   const plugin = await AwsQuickAuthPlugin(null, { fetchImpl, sessionDir: dir, log: msg => trace.push(msg), oauthPort: '0' })
@@ -68,7 +71,8 @@ test('SSO signs in through Quick, isolates the tenant and persists rotated gatew
   assert.equal(result.type, 'success')
   assert.equal(result.metadata.mode, 'oauth')
   assert.equal(result.accountId, result.key)
-  assert.equal(requests.length, 3)
+  assert.equal(result.metadata.account, 'a@example.org · example')
+  assert.equal(requests.length, 4)
   const token = requests[1]
   assert.equal(token.url, discovery.tokenEndpoint)
   assert.equal(token.headers['Content-Type'], 'application/x-www-form-urlencoded')
@@ -78,6 +82,7 @@ test('SSO signs in through Quick, isolates the tenant and persists rotated gatew
   assert.equal(form.get('grant_type'), 'authorization_code')
   assert.equal(createHash('sha256').update(form.get('code_verifier')).digest('base64url'), q.get('code_challenge'))
   assert.equal(requests[2].headers.Authorization, 'Bearer opaque')
+  assert.equal(requests[3].headers.Authorization, 'Bearer opaque')
   const store = createSessionStore({ dir })
   if (process.platform !== 'win32') assert.equal(statSync(store.file).mode & 0o777, 0o600)
   const load = () => store.get(result.key)
@@ -87,15 +92,19 @@ test('SSO signs in through Quick, isolates the tenant and persists rotated gatew
   assert.equal(sess.ws_host, cell)
   assert.equal(sess.region, region)
   assert.equal(sess.email, 'a@example.org')
+  assert.match(sess.actor_arn, /user\/default\/alice$/)
+  assert.doesNotMatch(JSON.stringify(sess), /private-group/)
   assert.equal(keyForSession(sess), result.key)
+  assert.equal(keyForSession({ ...sess, email: 'changed@example.org' }), result.key)
+  assert.notEqual(keyForSession({ ...sess, actor_arn: sess.actor_arn + '-other' }), result.key)
   const other = { ...sess, tenant_url: tenantUrl.replace('example', 'other') }
   assert.notEqual(accountIdentity(other, keyForSession(other)).accountId, result.accountId)
   const direct = createDirectBackend({ load, persist: s => store.set(result.key, s), fetchImpl })
   const session = await direct.session()
   assert.equal(session.id_token, 'new')
   assert.equal(session.provider, 'gateway')
-  assert.equal(requests[3].url, discovery.tokenEndpoint)
-  assert.deepEqual(Object.fromEntries(new URLSearchParams(requests[3].body)), {
+  assert.equal(requests[4].url, discovery.tokenEndpoint)
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(requests[4].body)), {
     client_id: discovery.clientId, grant_type: 'refresh_token', refresh_token: 'first', resource: tenantUrl,
   })
   assert.equal(load().tokens.refresh_token, 'rotated')
