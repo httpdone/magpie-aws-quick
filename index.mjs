@@ -17,6 +17,8 @@
  *      app keeps working); otherwise spawns the bundled agent's
  *      `quickwork-agent --outpost-only` and reuses its sign-in via
  *      /auth/sncs-session. Needs the desktop app installed + signed in.
+ *   3. Enterprise SSO: Quick web discovery, then the tenant's OAuth PKCE
+ *      and chat gateway. No desktop app or local credentials needed.
  *
  * Options (magpie plugin options magpie-aws-quick '{…}'), all optional:
  *   agentPath    explicit path to quickwork-agent(.exe)
@@ -35,7 +37,7 @@
  *   scopeStripPatterns opt-in list of regex strings/RegExps stripped from systemText ONLY when hashing sessionScope (keeps thread reuse across volatile timestamps/git-status without changing the prompt sent upstream)
  *   scopeHint    opt-in stable prompt/agent scope identity used instead of hashing systemText (prefer per-request x-magpie-scope or x-quick-scope headers when subagents share a gateway/session; a static scopeHint merges all prompts under one scope)
  *   sessionDir   where OAuth sessions are stored (default: platform config dir)
- *   oauthPort    fixed localhost callback port for OAuth login (default: free port)
+ *   oauthPort    localhost OAuth callback port (enterprise: 18080, personal: free port)
  *   oauthTimeoutMs how long to wait for the browser login (default 600000)
  *   headerWaitMs  streaming: send headers after this long even before first output (default 10000; 0 = wait for output)
  *   idleTimeoutMs abort a turn with no Quick progress for this long (default 300000; 0 = off); keepalives don't count
@@ -225,7 +227,7 @@ export const AwsQuickAuthPlugin = async (_input, options) => {
   }
   const startOAuthOpts = (signal, extra = {}) => ({
     stage: opts.buildStage || 'prod',
-    port: Number(opts.oauthPort) || undefined,
+    port: opts.oauthPort == null || opts.oauthPort === '' ? undefined : Number(opts.oauthPort),
     timeoutMs: Number(opts.oauthTimeoutMs) || undefined,
     signal,
     fetchImpl: opts.fetchImpl,
@@ -246,7 +248,7 @@ export const AwsQuickAuthPlugin = async (_input, options) => {
   // on the server for the browser flow, then stores the session + refresh
   // token in a private config file. No desktop app, no outpost at request
   // time.
-  function oauthSignIn({ label, labels, instructions, opened }) {
+  function oauthSignIn({ label, labels, instructions, opened, enterprise = false }) {
     return {
       type: 'oauth',
       label,
@@ -254,8 +256,9 @@ export const AwsQuickAuthPlugin = async (_input, options) => {
       authorize: async (_inputs, { signal } = {}) => {
         let started
         try {
-          started = await startOAuthLogin(startOAuthOpts(signal))
+          started = await startOAuthLogin(startOAuthOpts(signal, { enterprise, appVersion: opts.appVersion }))
         } catch (e) {
+          if (enterprise) throw e
           return { type: 'failed', error: `Amazon Quick 账号登录失败：${String(e?.message ?? e).slice(0, 300)}` }
         }
         const { url, done, cancel } = started
@@ -399,6 +402,13 @@ export const AwsQuickAuthPlugin = async (_input, options) => {
             }
           },
         },
+        // Keep existing method indexes stable for OpenCode 2 connections.
+        oauthSignIn({
+          enterprise: true,
+          label: '企业 SSO 登录（无需桌面端）',
+          labels: { zh: '企业 SSO 登录（无需桌面端）', 'zh-TW': '企業 SSO 登入（無需桌面端）', en: 'Enterprise SSO (no desktop app)' },
+          instructions: '请在本机浏览器的 AWS Quick 页面输入企业账户名称，按照公司的登录提示完成验证。请勿同时在 Quick 桌面端发起登录。',
+        }),
       ],
       async loader(getAuth) {
         const auth = await getAuth()

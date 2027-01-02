@@ -62,7 +62,8 @@ Agent ──(Anthropic / Responses / Chat / Gemini)──▶ magpie 网关 127.0
       ──(OpenAI Chat Completions)──▶ 本插件的 fetch ──▶ wss://<qbs-cell>/streaming/quickwork-chat-bidirectional-stream
 ```
 
-关键点：**复用桌面端已经自带的组件，不拦截流量，也不修改任何程序**。Amazon Quick 桌面端本身就内置一个
+浏览器 OAuth 和企业 SSO 都直接连接 Quick。下文介绍**本地凭据**方式回退到
+outpost 时的流程。Amazon Quick 桌面端本身就内置一个
 Python 后端（`quickwork-agent`，打包在 `resources/agent.zip` 里），以 `--outpost-only`
 模式独立运行后会在 `127.0.0.1:<port>` 暴露 `/health`、`/auth/status`、`/auth/sncs-session`、
 `/local/outpost-id` 等本地接口，并能读到桌面端保存在系统凭据存储里的登录态。
@@ -158,10 +159,10 @@ Quick 的 `user_message` 用 `agent_mode` 选择档位，服务端再路由到�
 ### 1. 前提
 
 - **magpie**（OpenCode 插件宿主）。
-- **两种登录方式任选其一**（`magpie login` 时选择）：
-  - **账号登录（浏览器 OAuth）**——不需要桌面端。插件在你浏览器里重放桌面端
-    自己的 OIDC+PKCE 登录流程，拿到 token 后直接连云端聊天。没装桌面端、
-    没有管理员权限的机器也能用。
+- 运行 `magpie login` 时**选择登录方式**。
+  - **个人账号**可选浏览器 OAuth 或复制登录地址，无需安装 Quick 桌面端，也无需管理员权限。
+  - **企业 SSO** 需要管理员[启用 Quick Desktop 连接器](https://docs.aws.amazon.com/quick/latest/userguide/setting-up-quick-on-desktop.html)，
+    并选择沿用 Quick 网页版的登录方式（**Use Quick's existing configured sign-in method**）。
   - **本地凭据**——**Amazon Quick 桌面版**已安装并**登录**（Windows 默认装在
     `%LOCALAPPDATA%\Programs\quickwork\`，即 `C:\Users\<用户名>\AppData\Local\Programs\quickwork\`；
     macOS 为 `/Applications/Amazon Quick.app`）。Windows 上插件直接从
@@ -186,7 +187,7 @@ magpie login aws-quick              # 按提示选择登录方式
 `magpie provider add --base-url http://127.0.0.1:3426/v1` 把 Quick 作为
 自定义 provider 接入。参数见文件头（建议设置 `PROXY_TOKEN` 鉴权）。
 
-**两种登录方式**
+**登录方式**
 
 - **账号登录（浏览器 OAuth）**：打开 `quick.aws.com/sn` 登录页，插件在本地
   回调端口接住授权码，自行完成动态客户端注册 + code 换 token + user-info，
@@ -206,6 +207,11 @@ magpie login aws-quick              # 按提示选择登录方式
   （OIDC 自动续期 + 写回，桌面端 token 保持有效）；其他平台或读取失败时
   回退到拉起内置 outpost 并调用 `/auth/sncs-session` 校验；未登录会明确
   报错提示先去登录。
+- **企业 SSO 登录（无需桌面端）** 会自动在浏览器中打开 Quick 的 **Continue with SSO**
+  登录流程。在 AWS 页面输入 Quick 账号名称，按提示完成公司登录。Quick 会自动识别区域。
+  请在运行 magpie 的同一台电脑上登录，以便浏览器回到 `http://localhost:18080`。
+  仅当身份提供商接受其他回调地址时，才可通过 `oauthPort` 更改端口。插件使用 OAuth
+  和 PKCE，沿用上述会话文件和自动续期机制。
 
 ### 账号卡片上的用量
 
@@ -312,7 +318,7 @@ magpie login aws-quick              # 按提示选择登录方式
   内联数据）会通过 Quick 自己的附件上传流程传到账号的云端会话工作区——
   和 Quick 应用里附加文件是同一个位置。远程 URL 和非图片文件
   （`file`/`input_file`）仍不支持；上传失败时会在消息里注明图片缺失。
-  云端上传在直连会话（OAuth / 凭据管理器登录）和本地 outpost 回退路径上
+  云端上传在直连会话（个人 OAuth / 凭据管理器登录）和本地 outpost 回退路径上
   都可用：outpost 的 `sncs-session` 同样提供上传所需的 `id_token` /
   `ws_host`（已实测）。
 - **采样参数**：`temperature` 等不在协议内，传了也会被服务端忽略（`capabilities.temperature:false`）。
@@ -327,10 +333,10 @@ magpie login aws-quick              # 按提示选择登录方式
   一个专用 Quick 线程（按策略哈希缓存、定期轮换），分类器仍能看到每一条规则；
   只有超过约 400 KB 的策略或实在放不下的请求才返回 HTTP 413。策略变化后的第一次
   审核要多花几秒预热，之后和普通一轮一样快。
-- **OAuth 登录仅限 consumer/social 通道**：重放的是桌面端 `quick.aws.com/sn`
-  的 `social` provider 流程。走企业 IdP 的租户如果 issuer 不是 Amazon 社交 IdP
-  可能无法完成——这种情况请改用本地凭据方式。OAuth 路径会发送固定的生成设备 ID，
-  但不运行本地 agent，需要已连接设备的服务端能力（本机文件、应用）不适用于此路径。
+- **企业 SSO** 适用于 AWS 商业区域中沿用 Quick 网页登录的 `*.enterprise.quick.aws.com`
+  网关。暂不支持跨机器粘贴回调地址，也不支持为桌面端单独配置的第三方身份提供商。
+  企业网关暂不支持额度查询，附件上传尚未验证。
+- **OAuth 登录** 不运行本地 agent，无法使用依赖设备连接的功能（本机文件、应用等）。
 
 ## 安全与凭据
 

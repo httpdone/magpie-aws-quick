@@ -18,12 +18,14 @@ const mockFetch = async (url) => {
   return reply({ error: 'unknown' }, 404)
 }
 
-test('auth.methods: two browser-OAuth methods + the local-credentials api method', async () => {
+test('auth.methods: enterprise SSO follows the original browser and local methods', async () => {
   const dir = tmp()
   try {
     const plugin = await AwsQuickAuthPlugin(null, { sessionDir: dir, log: () => {}, fetchImpl: mockFetch })
     const methods = plugin.auth.methods
-    assert.equal(methods.length, 3)
+    assert.equal(methods.length, 4)
+    assert.equal(methods[3].type, 'oauth')
+    assert.match(methods[3].labels.en, /Enterprise SSO/)
     assert.equal(methods[0].type, 'oauth')
     assert.equal(methods[1].type, 'oauth')
     assert.equal(methods[2].type, 'api')

@@ -80,6 +80,22 @@ the renderer's invokeAgent path.)
 
 ## 4. WebSocket
 
+### Enterprise SSO and the Quick gateway
+
+The commercial Quick Desktop connector starts at
+`quicksight.aws.amazon.com/sn/start/app-integrations/quickwork-enterprise-login`.
+The browser handles the account name and company sign-in. The plugin checks
+the discovery nonce, then uses the returned OAuth client and endpoints with
+S256 PKCE and a separate state check on the localhost callback. Exchange and
+refresh use form-encoded grants for the tenant resource.
+
+For a gateway session, `GET /v1/discovery` supplies the cell host. Chat uses
+`/ws/service/SpaceNeedleConversationService/operation/ChatBidirectionalStream`
+with an access token in the Authorization header. Both directions use AWS
+EventStream with a CBOR map containing the inner JSON as `payload` bytes.
+The per-account device UUID is sent as `X-Outpost-Id` and the initial
+`session_connect.session_id`. Sections 4.1 onward describe the social/AIDP transport.
+
 ### 4.1 URL
 
 ```
