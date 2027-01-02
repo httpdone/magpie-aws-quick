@@ -77,6 +77,20 @@ stdout 会打印 `OUTPOST_PORT: <port>`、`LEP_PORT: <port>` 等行。
 
 ## 4. WebSocket
 
+### 企业 SSO 和 Quick 网关
+
+商业区域的 Quick Desktop 连接器使用
+`quicksight.aws.amazon.com/sn/start/app-integrations/quickwork-enterprise-login`。
+用户在浏览器里填写账户名并完成公司认证。插件校验首次回调的 nonce，使用返回的
+OAuth 客户端和端点发起 PKCE（S256）授权，并在本机回调时校验独立的 state。
+授权码交换和刷新均使用表单编码，携带租户的 resource。
+
+网关会话通过 `GET /v1/discovery` 获取 cell 主机名。聊天连接使用
+`/ws/service/SpaceNeedleConversationService/operation/ChatBidirectionalStream`，
+访问令牌放在 Authorization 请求头中。双向消息都使用 AWS EventStream，CBOR
+映射里的 `payload` 字段存放内层 JSON 字节。设备 UUID 同时用作 `X-Outpost-Id`
+和握手消息里的 `session_connect.session_id`。以下 4.1 节起介绍社交登录的 AIDP 传输。
+
 ### 4.1 URL
 
 ```

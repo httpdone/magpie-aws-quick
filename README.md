@@ -82,7 +82,8 @@ Agent ──(Anthropic / Responses / Chat / Gemini)──▶ magpie gateway 127.
       ──(OpenAI Chat Completions)──▶ this plugin's fetch ──▶ wss://<qbs-cell>/streaming/quickwork-chat-bidirectional-stream
 ```
 
-The key point: **it reuses what the desktop app already ships, and nothing is intercepted or modified**. The Amazon
+Browser OAuth and enterprise SSO connect directly to Quick. The following
+walkthrough covers the **local credentials** fallback. The Amazon
 Quick desktop app already bundles a Python backend (`quickwork-agent`, packed
 in `resources/agent.zip`). Run standalone with `--outpost-only`, it exposes
 local endpoints — `/health`, `/auth/status`, `/auth/sncs-session`,
@@ -196,10 +197,12 @@ Provided as is, without warranty (MIT).
 ### 1. Requirements
 
 - **magpie** (the OpenCode plugin host).
-- **One of two sign-in paths** (pick at `magpie login`):
-  - **Browser OAuth** — nothing else needed. The plugin replays the app's own
-    OIDC+PKCE login in your browser and chats on the stored token directly.
-    Works on machines without the desktop app, and without administrator rights.
+- **Choose a sign-in method** at `magpie login`.
+  - **Personal accounts** can use browser OAuth or copy a sign-in link. Neither
+    requires the Quick desktop app or administrator rights.
+  - **Enterprise SSO** requires your administrator to [enable the Quick Desktop
+    connector](https://docs.aws.amazon.com/quick/latest/userguide/setting-up-quick-on-desktop.html)
+    with **Use Quick's existing configured sign-in method**.
   - **Local credentials** — the Amazon Quick **desktop app** installed and
     **signed in** (`%LOCALAPPDATA%\Programs\quickwork\` on Windows — i.e.
     `C:\Users\<you>\AppData\Local\Programs\quickwork\`; `/Applications/Amazon Quick.app`
@@ -251,6 +254,13 @@ See the file header for options (`PROXY_TOKEN` auth recommended).
   the app's tokens valid); elsewhere or on failure it boots the bundled
   outpost and calls `/auth/sncs-session` — a clear error tells you to sign in
   to the app first if it isn't.
+- **Enterprise SSO (no desktop app)** opens
+  Quick's **Continue with SSO** flow in your browser. Enter your Quick
+  account name on the AWS page and complete your organization's sign-in.
+  Quick detects the Region automatically. Keep the browser on the machine
+  running magpie so it can return to `http://localhost:18080`. Only override
+  `oauthPort` if your provider accepts the new redirect URI. The plugin uses
+  OAuth with PKCE and the same session file and automatic refresh as above.
 
 ### Usage on the account card
 
@@ -392,7 +402,7 @@ browser or in a private/incognito window, without signing out of the others.
   workspace — the same place the Quick app puts them. Remote URLs and
   non-image files (`file`/`input_file` parts) are still unsupported; a
   failed upload falls back to a note telling the model the image is
-  missing. Cloud upload works on direct sessions (OAuth / Credential Manager
+  missing. Cloud upload works on direct sessions (personal OAuth / Credential Manager
   sign-in) and on the local-outpost fallback: outpost sessions carry the same
   `id_token` / `ws_host`, which is all the upload flow needs (verified live).
 - **Sampling params**: `temperature` etc. don't exist in the protocol and are
@@ -401,13 +411,12 @@ browser or in a private/incognito window, without signing out of the others.
   identity hash; switching accounts transparently invalidates old threads.
 - **Concurrency**: different threads can run turns in parallel on one
   QuickSocket; concurrent requests on the same thread are rejected (`busy`).
-- **OAuth sign-in is consumer/social only**: it replays the desktop app's
-  `quick.aws.com/sn` flow (`social` provider). Enterprise-IdP tenants whose
-  issuer is not the Amazon social IdP may not complete this flow — use the
-  local-credentials method on a machine with the app installed instead. The
-  OAuth path sends a stable generated device id but runs no local agent, so
-  any server feature that needs a connected device (local files/apps) won't
-  apply.
+- **Enterprise SSO** targets Quick web sign-in on commercial AWS
+  `*.enterprise.quick.aws.com` gateways. Remote callback pasting and
+  dedicated third-party IdP configurations are unsupported. Quota reporting
+  is unavailable on these gateways. Attachment uploads are unverified.
+- **OAuth sessions** run without a local agent, so features that require a
+  connected device (local files or apps) are unavailable.
 - **Message size**: the whole `user_message` frame is hard-capped at 64 KB
   server-side (text, instructions and attachments share it). Oversized system prompts /
   tool schemas / history are compacted automatically (schema de-annotation,
